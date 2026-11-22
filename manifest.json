@@ -1,0 +1,21 @@
+{
+  "id": "concept-version-style",
+  "name": "概念版风格",
+  "version": "0.64.42-beta",
+  "description": "修复酷狗概念版没有PC端的bug",
+  "author": "尹东安",
+  "icon": "icon.png",
+  "main": "index.js",
+  "style": "style.css",
+  "runtime": {
+    "miniPlayer": true,
+    "desktopLyric": false
+  },
+  "capabilities": {
+    "theme": true,
+    "lyricsPage": true
+  },
+  "requires": {
+    "echoMusicVersion": ">=2.3.2-beta.7"
+  }
+}
