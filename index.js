@@ -84,6 +84,7 @@ const BACKGROUND_PRESETS = [
 ];
 const DEFAULT_SETTINGS = {
   settingsPage: true,
+  pageScale: 100,
   motionBlur: true,
   playerStyle: 'spin',
   mood: 'deep',
@@ -98,11 +99,70 @@ const DEFAULT_SETTINGS = {
   customBgDim: 35,
 };
 
-const PLAYER_STYLES = ['spin', 'portrait'];
+const PLAYER_STYLES = ['spin', 'portrait', 'cover'];
 
 const FALLBACK_SETTINGS = { ...DEFAULT_SETTINGS };
 let currentSettings = { ...DEFAULT_SETTINGS };
+// 右侧页面缩放：独立于宿主「界面缩放」，只缩右侧页面内容（顶栏与播放条不缩放）
+const PAGE_SCALE_MIN = 40;
+let pageScaleValue = -1;
+
+function syncPageScale() {
+  const root = document.documentElement;
+  const percent = Math.min(
+    100,
+    Math.max(PAGE_SCALE_MIN, Math.round(Number(currentSettings.pageScale) || 100)),
+  );
+  const k = percent >= 100 ? 1 : percent / 100;
+  if (Math.abs(k - pageScaleValue) < 0.0005) return;
+  pageScaleValue = k;
+  const header = document.querySelector('.main-content > .native-titlebar');
+  const top = header ? header.getBoundingClientRect().height : 31;
+  root.style.setProperty('--pz-page-top', `${(Math.round(top * 100) / 100).toFixed(2)}px`);
+  if (k >= 1) {
+    root.classList.remove('prism-page-scaled');
+    root.style.removeProperty('--pz-page-k');
+    return;
+  }
+  root.style.setProperty('--pz-page-k', k.toFixed(4));
+  root.classList.add('prism-page-scaled');
+}
+
+function effectPageScale() {
+  const root = document.documentElement;
+  pageScaleValue = -1;
+  syncPageScale();
+  return () => {
+    pageScaleValue = -1;
+    root.classList.remove('prism-page-scaled');
+    root.style.removeProperty('--pz-page-k');
+    root.style.removeProperty('--pz-page-top');
+  };
+}
+
 const SETTINGS_PAGE_KEY = 'prism-settings-page';
+
+// 「整页设置」：true=插件自绘整页；false=宿主原生设置弹窗（localStorage 持久化）
+function readSettingsPageMode() {
+  try {
+    return window.localStorage.getItem(SETTINGS_PAGE_KEY) !== '0';
+  } catch (error) {
+    return true;
+  }
+}
+function applySettingsPageMode(enabled) {
+  try {
+    document.documentElement.dataset.prismSettingsPage = enabled ? '1' : '0';
+  } catch (error) {}
+}
+function writeSettingsPageMode(enabled) {
+  const next = Boolean(enabled);
+  try {
+    window.localStorage.setItem(SETTINGS_PAGE_KEY, next ? '1' : '0');
+  } catch (error) {}
+  applySettingsPageMode(next);
+  return next;
+}
 let settingsPageDispose = null;
 let settingsStyleDispose = null;
 
@@ -655,7 +715,7 @@ function effectStyleRecommendRows() {
   const measure = (panel) => {
     const view = viewOf(panel);
     if (!view || !view.clientWidth) return;
-    const col = Math.max(120, (view.clientWidth - 20) / 3 - 8);
+    const col = Math.max(120, (view.clientWidth - 30) / 4);
     panel.style.setProperty('--pz-sg-col', col.toFixed(2) + 'px');
   };
 
@@ -809,7 +869,29 @@ function effectHomeTwoColumns() {
   // 首页「编辑精选」大图轮播：把原卡片列表换成 21:9 大图 + 左右切换 + 圆点
   function effectEditorCarousel() {
     const MARK = "prism-pz-car";
+    const TONES = {
+  "探索发现": "#3d9bff",
+  "免费听": "#4aa8ff",
+  "刷歌": "#5f8dff",
+  "私人 FM": "#6f7cff",
+  "已购音乐": "#f5b73d",
+  "我最喜爱": "#ff5d73",
+  "播放历史": "#4bb6d8",
+  "一起听": "#38d39f",
+};
+
     const TITLE = "编辑精选";
+    const TITLE_BREAK = /[|｜，,、:：;；!！?？。.·•—–~～]/;
+    const splitTitle = (raw) => {
+      const text = String(raw || "").trim();
+      const hit = TITLE_BREAK.exec(text);
+      if (!hit || hit.index <= 0) return { main: text, sub: "" };
+      const main = text.slice(0, hit.index).trim();
+      const sub = text.slice(hit.index + hit[0].length).replace(/[|｜，,、:：;；!！?？。.·•—–~～\s]+$/g, "").trim();
+      if (!main || !sub) return { main: text, sub: "" };
+      return { main: main, sub: sub };
+    };
+
     const cardsOf = (section) =>
       [...section.querySelectorAll(".virtual-grid-item")].map((node) => {
         const title = (node.querySelector(".title") || {}).textContent || "";
@@ -822,6 +904,368 @@ function effectHomeTwoColumns() {
       document.documentElement.classList.toggle("pz-car-off", on === true);
     };
 
+    /* ---- MD3 Hero 引擎（内联精简版；与 md3-hero/hero-carousel.js 同源） ---- */
+    const HERO_OPTS = {
+      weights: [1, 6, 1],   // 左预览 / 中心 / 右预览 的宽度权重
+      gap: 14,
+      ratio: 9 / 16,        // 中心卡 高/宽 = 16:9
+      radiusCenter: 26,
+      radiusSide: 14,
+      opacitySide: 0.66,
+      parallax: 0.78,       // 图片速度 = 容器的 0.78 倍
+      /* 图片相对卡片的放大：1 = 图片正好和卡片同宽（左右不裁），
+         大于 1 才有横向余量给视差用，但左右会被裁掉 (overscan-1)/2。 */
+      imgOverscan: 1,
+      wheelSensitivity: 0.0032,
+      wheelMaxStep: 1,
+      wheelStepThreshold: 60, // 滚轮手势累计到多少像素才切一张（一次手势只切一张）
+      dragSensitivity: 0.0022,
+      inertiaDecay: 0.86,
+      inertiaMin: 0.0012,
+      inertiaMax: 0.1,
+      snapEasing: [0.2, 0, 0, 1], // MD3 Emphasized（用于松手吸附）
+      snapBaseMs: 380,
+      /* 左右切换（箭头 / 圆点 / 键盘 / 自动轮播）单独一组：起点更缓、整体更匀，
+         避免 MD3 Emphasized 前段过猛造成"先窜一下再爬"的断裂感 */
+      switchEasing: [0.4, 0, 0.2, 1],
+      switchMs: 460,
+      switchPerUnitMs: 130,
+      snapPerUnitMs: 220,
+      autoplayMs: 10000,
+      resumeAfterMs: 4500
+    };
+
+    const bezier = (x1, y1, x2, y2) => {
+      if (x1 < 0 || x1 > 1 || x2 < 0 || x2 > 1) return (t) => t;
+      const ax = 3 * x1 - 3 * x2 + 1, bx = 3 * x2 - 6 * x1, cx = 3 * x1;
+      const ay = 3 * y1 - 3 * y2 + 1, by = 3 * y2 - 6 * y1, cy = 3 * y1;
+      const fx = (t, v) => ((ax * t + bx) * t + cx) * t - v;
+      const dx = (t) => (3 * ax * t + 2 * bx) * t + cx;
+      const solve = (x) => {
+        let t = x;
+        for (let i = 0; i < 6; i++) {
+          const d = dx(t);
+          if (Math.abs(d) < 1e-6) break;
+          t -= fx(t, x) / d;
+          t = Math.max(0, Math.min(1, t));
+        }
+        return t;
+      };
+      return (x) => { const t = solve(x); return ((ay * t + by) * t + cy) * t; };
+    };
+    const lerp = (a, b, t) => a + (b - a) * t;
+    const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+
+    const createHero = (root, items, opt) => {
+      const o = Object.assign({}, HERO_OPTS, opt || {});
+      const viewport = root.querySelector(".pz-car-stage");
+      const track = document.createElement("div"); track.className = "pz-car-track";
+      const metaOf = (it) => {
+        const parts = splitTitle(it.title);
+        return { main: parts.main, sub: parts.sub || it.author || "" };
+      };
+      const cards = items.map((it) => {
+        const card = document.createElement("div"); card.className = "pz-car-card";
+        const inner = document.createElement("div"); inner.className = "pz-car-card-in";
+        const img = document.createElement("img"); img.className = "pz-car-card-img"; img.src = it.src; img.alt = "";
+        img.draggable = false;
+        const meta = document.createElement("div"); meta.className = "pz-car-card-meta";
+        const ttl = document.createElement("div"); ttl.className = "pz-car-card-title";
+        const sub = document.createElement("div"); sub.className = "pz-car-card-sub";
+        const m = metaOf(it);
+        ttl.textContent = m.main; sub.textContent = m.sub;
+        meta.appendChild(ttl); meta.appendChild(sub);
+        inner.appendChild(img); inner.appendChild(meta);
+        card.appendChild(inner); track.appendChild(card);
+        return { card, inner, img, meta };
+      });
+      viewport.appendChild(track);
+
+      const dots = document.createElement("div"); dots.className = "pz-car-dots";
+      const dotEls = items.map((it, i) => {
+        const d = document.createElement("button");
+        d.className = "pz-car-dot"; d.type = "button";
+        d.setAttribute("aria-label", (it.title || ("第" + (i + 1) + "张")).slice(0, 20));
+        d.addEventListener("click", () => api.goTo(i));
+        dots.appendChild(d);
+        return d;
+      });
+      root.appendChild(dots);
+
+      let W = viewport.clientWidth || root.clientWidth || 900;
+      let wCenter = W, hCenter = W * o.ratio, wPeek = W / 8, dist = 0, stepOut = 0, scaleSide = 1;
+      let p = 0, vel = 0, raf = 0, pointer = null, snapping = false, snapToken = 0;
+      let paused = false, autoTimer = 0, resumeTimer = 0, lastWheelAt = 0;
+
+      const _layout = () => {
+        W = viewport.clientWidth || root.clientWidth || W;
+        const gaps = o.gap * (o.weights.length - 1);
+        const sum = o.weights.reduce((a, b) => a + b, 0);
+        const unit = Math.max(0, (W - gaps)) / sum;
+        wCenter = unit * o.weights[1];
+        hCenter = wCenter * o.ratio;
+        /* 预览条（侧卡）宽度：由权重算出，正好满足 C + 2*(P + gap) = W，
+           三张卡刚好铺满舞台，不再靠裁切「借」宽度。 */
+        const wSideW = unit * o.weights[0];
+        wPeek = wSideW;
+        /* 卡片不再整体缩放，scaleSide 恒为 1（保留字段给外部读取）。 */
+        scaleSide = 1;
+        dist = wCenter / 2 + o.gap + wSideW / 2;
+        stepOut = wSideW + o.gap;
+        viewport.style.height = hCenter.toFixed(2) + "px";
+        root.style.setProperty("--pz-hw", wCenter.toFixed(2) + "px");
+        root.style.setProperty("--pz-hh", hCenter.toFixed(2) + "px");
+      };
+
+      /* 渲染：不是「等宽卡片整体平移」，而是每张卡自己的盒子宽度和左右边界
+         都在连续形变 —— 出场的中心卡从 C 收窄到 P、左边界一路推到舞台左缘，
+         进场的预览卡从 P 长到 C、左边界跟着同一条边走。 */
+      const _render = () => {
+        const n = cards.length;
+        const g = o.gap;
+
+        /* 1) 每张卡到焦点的环形距离，以及它此刻应有的宽度 */
+        const order = [];
+        for (let i = 0; i < n; i++) {
+          let d = ((i - p) % n + n) % n;
+          if (d > n / 2) d -= n;
+          order.push({ i: i, d: d, w: lerp(wCenter, wPeek, Math.min(Math.abs(d), 1)) });
+        }
+        order.sort((a, b) => a.d - b.d);
+
+        /* 2) 以「焦点卡的右缘 / 下一张卡左缘」之间的缝隙为 x = 0，
+              把卡片按顺序首尾相接排开（间隙恒为 gap）。
+              两边宽度不同时，接缝会自然错开，不会出现空隙。 */
+        let q = 0;
+        while (q < order.length && order[q].d < 0) q++;
+        const cx = new Array(n);
+        let edge = -g / 2;
+        for (let k = q - 1; k >= 0; k--) {
+          const it = order[k];
+          cx[it.i] = edge - it.w / 2;
+          edge = cx[it.i] - it.w / 2 - g;
+        }
+        edge = g / 2;
+        for (let k = q; k < order.length; k++) {
+          const it = order[k];
+          cx[it.i] = edge + it.w / 2;
+          edge = cx[it.i] + it.w / 2 + g;
+        }
+
+        /* 3) 整体平移，让「焦点」始终落在舞台正中：
+              f = 0 时第 m 张居中，f = 1 时第 m+1 张居中，中间连续过渡 */
+        const m = Math.floor(p);
+        const f = p - m;
+        const iA = ((m % n) + n) % n;
+        const iB = (iA + 1) % n;
+        const xc = (1 - f) * cx[iA] + f * cx[iB];
+
+        /* 4) 写回 DOM */
+        for (let k = 0; k < order.length; k++) {
+          const it = order[k];
+          const c = cards[it.i];
+          const ad = Math.abs(it.d);
+          const kk = Math.min(ad, 1);
+          const x = cx[it.i] - xc;
+          /* CSS 里卡片带 margin-left: -C/2，宽度变小后中心会偏 (C-w)/2，这里补回来 */
+          const tx = x + (wCenter - it.w) / 2;
+          c.card.style.width = it.w.toFixed(2) + "px";
+          c.card.style.transform = "translate3d(" + tx.toFixed(2) + "px,0,0)";
+          c.card.style.opacity = lerp(1, o.opacitySide, kk).toFixed(3);
+          c.card.style.zIndex = String(1000 - Math.round(ad * 100));
+          /* 圆角随位置连续插值（不再除以 scale，因为已经不做缩放了） */
+          c.inner.style.borderRadius = lerp(o.radiusCenter, o.radiusSide, kk).toFixed(2) + "px";
+          c.meta.style.opacity = clamp(1 - (ad - 0.3) * 2.2, 0, 1).toFixed(3);
+          /* 侧卡是窄条，取图要看「外缘」：左卡贴左、右卡贴右、中心居中，按 |d| 连续插值 */
+          c.img.style.objectPosition = (50 + (it.d < 0 ? -50 : it.d > 0 ? 50 : 0) * kk).toFixed(1) + "% 50%";
+        }
+
+        /* 圆点：显示哪张就亮哪个（离散），宽度靠 CSS transition 过渡 */
+        const activeIdx = ((Math.round(p) % cards.length) + cards.length) % cards.length;
+        for (let i = 0; i < dotEls.length; i++) {
+          const on = i === activeIdx;
+          dotEls[i].style.width = (on ? 22 : 6) + "px";
+          dotEls[i].style.opacity = on ? "1" : "0.32";
+          dotEls[i].classList.toggle("on", on);
+        }
+      };
+
+      const _cancelSnap = () => { snapToken++; snapping = false; };
+      /* 统一补间：p 沿 Emphasized 曲线从当前值走到 target。
+         吸附（_snap）和左右切换（goTo）共用同一套缓动与节流逻辑。 */
+      const _animateTo = (target, dur, easing) => {
+        const from = p, delta = target - from;
+        if (Math.abs(delta) < 0.0005) { p = target; vel = 0; snapping = false; _render(); return; }
+        if (raf) { cancelAnimationFrame(raf); raf = 0; }
+        const ease = bezier(easing[0], easing[1], easing[2], easing[3]);
+        const token = ++snapToken; snapping = true;
+        /* t0 不在这里取：点击到首帧之间主线程可能被布局/解码占用上百毫秒，
+           若用点击时刻计时，首帧 k 已经跑到 0.2+，肉眼就是"卡一下再窜出去"。
+           改成首帧到达时对齐起点，动画一定从画面上的当前位置起步。 */
+        let t0 = 0;
+        if (o.trace) { api._trace = []; }
+        const stepFn = (now) => {
+          if (token !== snapToken) return;
+          if (!t0) t0 = now;
+          const k = clamp((now - t0) / dur, 0, 1);
+          p = from + delta * ease(k);
+          if (o.trace && api._trace && api._trace.length < 400) {
+            api._trace.push([Number(k.toFixed(4)), Number(ease(k).toFixed(4))]);
+          }
+          _render();
+          if (k < 1) { raf = requestAnimationFrame(stepFn); }
+          else { p = target; vel = 0; snapping = false; raf = 0; _render(); }
+        };
+        raf = requestAnimationFrame(stepFn);
+      };
+      const _snap = () => {
+        const target = Math.round(p);
+        const d = Math.min(Math.abs(target - p), 1.5);
+        _animateTo(target, o.snapBaseMs + o.snapPerUnitMs * d, o.snapEasing);
+      };
+
+      const _loop = () => {
+        raf = 0;
+        if (pointer) return;
+        if (Math.abs(vel) > o.inertiaMin) {
+          vel *= o.inertiaDecay;
+          p += vel;
+          _render();
+          raf = requestAnimationFrame(_loop);
+          return;
+        }
+        if (vel !== 0) vel = 0;
+        if (!snapping && Math.abs(p - Math.round(p)) > 0.002) _snap();
+      };
+      const _kick = () => { if (!raf && !snapping) raf = requestAnimationFrame(_loop); };
+
+      const _setP = (v) => { p = v; _render(); };
+
+      /* 滚轮：横向滑动（纵向滚轮也接管） */
+      /* 滚轮：一次手势只切一张。
+         同一次手势里后续事件全部忽略，200ms 内没有新事件才算下一次手势；
+         累计超过 wheelStepThreshold 才触发，轻推触控板也能切一张。 */
+      let wheelAcc = 0, wheelLast = 0, wheelArmed = true;
+      const onWheel = (e) => {
+        const raw = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+        if (!raw) return;
+        e.preventDefault();
+        api.touch();
+        const now = performance.now();
+        if (now - wheelLast > 200) { wheelArmed = true; wheelAcc = 0; }
+        wheelLast = now;
+        if (!wheelArmed) return;
+        wheelAcc += raw;
+        if (Math.abs(wheelAcc) < (o.wheelStepThreshold || 60)) return;
+        wheelArmed = false;
+        wheelAcc = 0;
+        vel = 0;
+        api.goTo(Math.round(p) + (raw > 0 ? 1 : -1));
+      };
+      const onDown = (e) => {
+        if (e.button !== 0) return;
+        pointer = { x: e.clientX, t: performance.now(), moved: 0 };
+        api.touch(); _cancelSnap();
+      };
+      const onMove = (e) => {
+        if (!pointer) return;
+        const dx = e.clientX - pointer.x;
+        if (Math.abs(dx) > 2) pointer.moved = 1;
+        pointer.x = e.clientX;
+        _setP(clamp(p - dx * o.dragSensitivity, -0.999, cards.length - 0.001));
+      };
+      const onUp = () => {
+        if (!pointer) return;
+        const moved = pointer.moved;
+        pointer = null;
+        if (moved) _snap();
+      };
+      const onKey = (e) => {
+        if (e.key === "ArrowRight") { e.preventDefault(); api.next(); }
+        if (e.key === "ArrowLeft") { e.preventDefault(); api.prev(); }
+      };
+      const onEnter = () => { paused = true; };
+      const onLeave = () => { paused = false; api.touch(); };
+
+      /* 自动轮播：silent 触发，不会因为自己动而停表 */
+      const stopAuto = () => { if (autoTimer) { clearInterval(autoTimer); autoTimer = 0; } };
+      const startAuto = () => {
+        stopAuto();
+        autoTimer = setInterval(() => {
+          if (paused || pointer || dt_guard) return;
+          api.goTo(Math.round(p) + 1, true);
+        }, o.autoplayMs);
+      };
+      let dt_guard = false;
+      const touch = () => {
+        stopAuto();
+        if (resumeTimer) clearTimeout(resumeTimer);
+        resumeTimer = setTimeout(startAuto, o.resumeAfterMs);
+      };
+
+      const api = {
+        _o: o,
+        _trace: null,
+        get p() { return p; },
+        goTo(i, silent) {
+          if (!silent) touch();
+          _cancelSnap();
+          const n = cards.length;
+          let d = i - p;
+          d = ((d % n) + n) % n;
+          if (d > n / 2) d -= n;
+          /* 切换动画：箭头 / 圆点 / 键盘 / 自动轮播都走这里 */
+          _animateTo(
+            p + d,
+            o.switchMs + o.switchPerUnitMs * Math.min(Math.abs(d), 2.5),
+            o.switchEasing
+          );
+        },
+        next() { api.goTo(Math.round(p) + 1); },
+        prev() { api.goTo(Math.round(p) - 1); },
+        touch,
+        destroy() {
+          stopAuto();
+          if (resumeTimer) clearTimeout(resumeTimer);
+          _cancelSnap();
+          if (raf) cancelAnimationFrame(raf);
+          viewport.removeEventListener("wheel", onWheel);
+          viewport.removeEventListener("pointerdown", onDown);
+          window.removeEventListener("pointermove", onMove);
+          window.removeEventListener("pointerup", onUp);
+          window.removeEventListener("pointercancel", onUp);
+          window.removeEventListener("resize", onResize);
+          root.removeEventListener("click", onClick);
+          root.removeEventListener("mouseenter", onEnter);
+          root.removeEventListener("mouseleave", onLeave);
+          track.remove();
+          dots.remove();
+        }
+      };
+
+      const onResize = () => { _layout(); _render(); };
+      const onClick = (e) => {
+        if (e.target.closest(".pz-car-dot") || e.target.closest(".pz-car-nav")) return;
+        if (pointer && pointer.moved) return;
+        const it = items[Math.round(p) % items.length];
+        if (it && it.node) (it.node.querySelector(".playlist-card-grid") || it.node).click();
+      };
+
+      viewport.addEventListener("wheel", onWheel, { passive: false });
+      viewport.addEventListener("pointerdown", onDown);
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", onUp);
+      window.addEventListener("pointercancel", onUp);
+      window.addEventListener("resize", onResize);
+      root.addEventListener("click", onClick);
+      root.addEventListener("mouseenter", onEnter);
+      root.addEventListener("mouseleave", onLeave);
+      root.addEventListener("keydown", onKey);
+
+      _layout(); _render(); startAuto();
+      return api;
+    };
+
     const build = (section) => {
       if (section.dataset.pzCar === "1") return;
       const cards = cardsOf(section);
@@ -829,75 +1273,23 @@ function effectHomeTwoColumns() {
       section.dataset.pzCar = "1";
       section.classList.add(MARK);
       const wrap = document.createElement("div");
-      wrap.className = "pz-car";
+      wrap.className = "pz-car pz-car-v2";
+      wrap.tabIndex = 0;
       const stage = document.createElement("div");
       stage.className = "pz-car-stage";
-      const imgA = document.createElement("img"); imgA.className = "pz-car-img";
-      const imgB = document.createElement("img"); imgB.className = "pz-car-img";
-      imgB.style.opacity = "0";
-      const meta = document.createElement("div"); meta.className = "pz-car-meta";
-      const t = document.createElement("div"); t.className = "pz-car-title";
-      const a = document.createElement("div"); a.className = "pz-car-author";
-      meta.appendChild(t); meta.appendChild(a);
-      const prev = document.createElement("button"); prev.className = "pz-car-nav pz-car-prev"; prev.type = "button"; prev.setAttribute("aria-label", "上一张");
-      const next = document.createElement("button"); next.className = "pz-car-nav pz-car-next"; next.type = "button"; next.setAttribute("aria-label", "下一张");
-      const dots = document.createElement("div"); dots.className = "pz-car-dots";
-      const dotEls = cards.map((card, i) => {
-        const d = document.createElement("button");
-        d.className = "pz-car-dot"; d.type = "button"; d.setAttribute("aria-label", card.title || ("第" + (i + 1) + "张"));
-        d.addEventListener("mouseenter", () => go(i));
-        d.addEventListener("click", () => go(i));
-        dots.appendChild(d);
-        return d;
-      });
-      stage.appendChild(imgA); stage.appendChild(imgB);
-      stage.appendChild(meta); stage.appendChild(prev); stage.appendChild(next);
-      wrap.appendChild(stage); wrap.appendChild(dots);
+      const prev = document.createElement("button");
+      prev.className = "pz-car-nav pz-car-prev"; prev.type = "button"; prev.setAttribute("aria-label", "上一张");
+      const next = document.createElement("button");
+      next.className = "pz-car-nav pz-car-next"; next.type = "button"; next.setAttribute("aria-label", "下一张");
+      stage.appendChild(prev); stage.appendChild(next);
+      wrap.appendChild(stage);
       section.appendChild(wrap);
 
-      let index = 0, front = imgA, back = imgB, lock = 0;
-      const paint = (dir) => {
-        const card = cards[index];
-        back.src = card.src;
-        t.textContent = card.title;
-        a.textContent = card.author;
-        dotEls.forEach((d, i) => d.classList.toggle("on", i === index));
-        if (!dir) { front.src = card.src; front.style.opacity = "1"; back.style.opacity = "0"; return; }
-        back.style.transition = "none";
-        back.style.transform = "translateX(" + (dir > 0 ? 100 : -100) + "%)";
-        back.style.opacity = "1";
-        void back.offsetWidth;
-        back.style.transition = "";
-        back.style.transform = "translateX(0)";
-        front.style.transform = "translateX(" + (dir > 0 ? -100 : 100) + "%)";
-        const old = front; const nu = back; front = nu; back = old;
-        window.setTimeout(() => { old.style.transition = "none"; old.style.opacity = "0"; old.style.transform = "translateX(0)"; void old.offsetWidth; old.style.transition = ""; }, 380);
-      };
-      const go = (i) => {
-        if (i === index) return;
-        const dir = i > index ? 1 : -1;
-        index = (i + cards.length) % cards.length;
-        paint(dir);
-      };
-      const step = (dir) => {
-        const now = performance.now();
-        if (now - lock < 280) return;
-        lock = now;
-        index = (index + dir + cards.length) % cards.length;
-        paint(dir);
-      };
-      prev.addEventListener("click", () => step(-1));
-      next.addEventListener("click", () => step(1));
-      stage.addEventListener("wheel", (e) => {
-        e.preventDefault(); e.stopPropagation();
-        step(e.deltaY > 0 ? 1 : -1);
-      }, { passive: false });
-      stage.addEventListener("click", (e) => {
-        if (e.target.closest(".pz-car-nav")) return;
-        const card = cards[index];
-        if (card && card.node) (card.node.querySelector(".playlist-card-grid") || card.node).click();
-      });
-      paint(0);
+      const hero = createHero(wrap, cards, {});
+      prev.addEventListener("click", () => hero.prev());
+      next.addEventListener("click", () => hero.next());
+      wrap.__pzHero = hero;
+      wrap.__pzStopAuto = () => { try { hero.destroy(); } catch (err) {} };
     };
 
     const scan = () => {
@@ -924,7 +1316,10 @@ function effectHomeTwoColumns() {
       observer.disconnect();
       window.removeEventListener("hashchange", schedule);
       window.clearTimeout(timer); window.clearTimeout(t0); window.clearTimeout(t1);
-      document.querySelectorAll(".pz-car").forEach((n) => n.remove());
+      document.querySelectorAll(".pz-car").forEach((n) => {
+        try { if (typeof n.__pzStopAuto === "function") n.__pzStopAuto(); } catch (err) {}
+        n.remove();
+      });
       document.querySelectorAll(".home-section[" + "data-pz-car]").forEach((n) => { delete n.dataset.pzCar; n.classList.remove("prism-pz-car"); });
     };
   }
@@ -960,6 +1355,7 @@ const EFFECTS = [
   effectMotionBlur,
     effectScrollBlur,
     effectStyleRecommendRows,
+    effectPageScale,
     effectEditorCarousel,
     effectQualityTags,
     effectPlayerBackdrop,
@@ -2101,6 +2497,9 @@ const EFFECTS = [
 
   const settingsPageEnabled = () => document.documentElement.dataset.prismSettingsPage !== '0';
 
+  // 「整页设置」开关：开=插件自绘设置页；关=宿主原生设置弹窗（存储见模块级 readSettingsPageMode）
+  applySettingsPageMode(readSettingsPageMode());
+
   const onSettingsTriggerClick = (event) => {
     if (!isActive() || !settingsPageEnabled()) return;
     const target = event.target instanceof Element ? event.target : null;
@@ -2168,21 +2567,54 @@ const EFFECTS = [
     return next;
   };
 
+
   const PlayerSkinSettingsPanel = defineComponent({
     name: 'PrismPlayerSkinSettings',
     setup() {
       const { ref } = ctx.vue;
       const Select = defineAsyncComponent(ctx.ui.components.Select);
       const current = ref(readPlayerStyle());
+      const blurValue = ref(readPlayerBlur());
       const options = [
         { label: '旋转封面', value: 'spin' },
         { label: '歌手写真', value: 'portrait' },
+        { label: '封面背景', value: 'cover' },
       ];
-      const rowStyle =
-        'display:grid;gap:8px;padding:11px 0;border-bottom:0.8px solid rgba(127,127,127,0.18)';
+      const rowStyle = 'display:grid;gap:8px;padding:11px 0';
+      const headRowStyle =
+        'display:flex;align-items:center;justify-content:space-between;gap:14px;padding:11px 0';
+      const blurRow = () =>
+        h('div', { style: rowStyle }, [
+          h('div', { style: 'display:grid;gap:3px;min-width:0' }, [
+            h('span', { style: 'font-size:13px;font-weight:600' }, '背景模糊'),
+            h(
+              'span',
+              { style: 'font-size:11px;opacity:0.62;line-height:1.5' },
+              '0 为原始清晰度，100 最模糊',
+            ),
+          ]),
+          h('div', { style: 'display:flex;align-items:center;gap:10px' }, [
+            h('input', {
+              type: 'range',
+              min: 0,
+              max: 100,
+              step: 1,
+              class: 'pz-skin-range',
+              value: String(blurValue.value),
+              onInput: (event) => {
+                blurValue.value = writePlayerBlur(event && event.target ? event.target.value : 0);
+              },
+            }),
+            h(
+              'span',
+              { style: 'font-size:11px;opacity:0.72;min-width:34px;text-align:right' },
+              blurValue.value + '%',
+            ),
+          ]),
+        ]);
       return () =>
         h('div', { style: 'padding:4px 0 12px' }, [
-          h('div', { style: rowStyle }, [
+          h('div', { style: headRowStyle }, [
             h('div', { style: 'display:grid;gap:3px;min-width:0' }, [
               h('span', { style: 'font-size:13px;font-weight:600' }, '播放器样式'),
               h(
@@ -2199,6 +2631,7 @@ const EFFECTS = [
               },
             }),
           ]),
+          current.value === 'spin' ? null : blurRow(),
         ]);
     },
   });
@@ -2227,6 +2660,31 @@ const EFFECTS = [
 // D2. 概念版播放页（换肤里可选）——参考 Apple Music 风格参考图的竖排布局
 // ═══════════════════════════════════════════════════════════════════════
 const PLAYER_PAGE_ID = 'player';
+
+const PLAYER_BLUR_KEY = 'prism-player-bg-blur';
+const clampBlur = (value) => {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return 0;
+  return Math.max(0, Math.min(100, Math.round(n)));
+};
+const readPlayerBlur = () => {
+  try {
+    const raw = window.localStorage.getItem(PLAYER_BLUR_KEY);
+    if (raw !== null) return clampBlur(raw);
+  } catch (error) {}
+  return 0;
+};
+const writePlayerBlur = (value) => {
+  const next = clampBlur(value);
+  try {
+    window.localStorage.setItem(PLAYER_BLUR_KEY, String(next));
+  } catch (error) {}
+  try {
+    window.dispatchEvent(new CustomEvent('prism-player-blur'));
+  } catch (error) {}
+  return next;
+};
+
 
 const PP_ICONS = {
   chevron: '<path d="M15 5l-7 7 7 7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"></path>',
@@ -2280,18 +2738,99 @@ function createPlayerPage(ctx) {
       const readStyle = () => {
         try {
           const stored = window.localStorage.getItem('prism-player-style');
-          return stored === 'portrait' ? 'portrait' : 'spin';
-        } catch (error) {
-          return 'spin';
-        }
+          if (PLAYER_STYLES.includes(String(stored))) return String(stored);
+        } catch (error) {}
+        return 'spin';
       };
       const playerStyle = ref(readStyle());
+      const playerBlur = ref(readPlayerBlur());
       const onPlayerStyleChange = () => { playerStyle.value = readStyle(); };
+      const onPlayerBlurChange = () => { playerBlur.value = readPlayerBlur(); };
       if (typeof window !== 'undefined') {
         window.addEventListener('prism-player-style', onPlayerStyleChange);
-        onUnmounted(() => { window.removeEventListener('prism-player-style', onPlayerStyleChange); });
+        window.addEventListener('prism-player-blur', onPlayerBlurChange);
+        onUnmounted(() => {
+          window.removeEventListener('prism-player-style', onPlayerStyleChange);
+          window.removeEventListener('prism-player-blur', onPlayerBlurChange);
+        });
       }
       const artistPortraits = ref([]);
+      // 副歌（高潮）标记：数据与底部播放条的 climax 标记同源（0–1 比值）
+      const playerStore = (() => {
+        try {
+          return (ctx.stores && ctx.stores.player) || null;
+        } catch (error) {
+          return null;
+        }
+      })();
+      const climaxMarks = ref([]);
+      const syncClimaxMarks = () => {
+        let list = null;
+        try {
+          list = playerStore ? playerStore.climaxMarks : null;
+        } catch (error) {
+          list = null;
+        }
+        climaxMarks.value = Array.isArray(list) ? list.slice() : [];
+      };
+      syncClimaxMarks();
+      if (playerStore) {
+        watch(() => playerStore.climaxMarks, syncClimaxMarks, { deep: true });
+      }
+      watch(track, syncClimaxMarks);
+      const climaxTicks = computed(() => {
+        const out = [];
+        climaxMarks.value.forEach((mark, index) => {
+          const start = Number(mark && mark.start);
+          const end = Number(mark && mark.end);
+          if (Number.isFinite(start)) out.push({ key: 'cxs' + index, pct: start * 100 });
+          if (Number.isFinite(end)) out.push({ key: 'cxe' + index, pct: end * 100 });
+        });
+        return out.filter((item) => item.pct >= 0 && item.pct <= 100);
+      });
+      const leaving = ref(false);
+      let leaveBypass = false;
+      const onLeavePointer = (event) => {
+        if (leaveBypass) return;
+        const el = event.target instanceof Element ? event.target.closest('[aria-label="关闭歌词页"]') : null;
+        if (!el) return;
+        event.preventDefault();
+        event.stopPropagation();
+        const node = document.querySelector('.pz-pp');
+        let ghost = null;
+        if (node && !leaving.value) {
+          leaving.value = true;
+          const rect = node.getBoundingClientRect();
+          try {
+            ghost = node.cloneNode(true);
+            ghost.classList.remove('is-leaving');
+            ghost.setAttribute('aria-hidden', 'true');
+            ghost.setAttribute('style', (node.getAttribute('style') || '') + ';position:fixed;left:' + rect.left + 'px;top:' + rect.top + 'px;width:' + rect.width + 'px;height:' + rect.height + 'px;right:auto;bottom:auto;margin:0;z-index:2147483000;pointer-events:none;animation:pz-page-leave .40s cubic-bezier(.55,0,.85,.45) both;');
+            try {
+              const ghostStyle = window.getComputedStyle(node);
+              for (const prop of ghostStyle) {
+                if (prop && prop.startsWith('--')) ghost.style.setProperty(prop, ghostStyle.getPropertyValue(prop));
+              }
+            } catch (err) { /* ignore */ }
+            document.body.appendChild(ghost);
+          } catch (err) {
+            ghost = null;
+          }
+          const dropGhost = () => {
+            if (ghost && ghost.parentNode) ghost.parentNode.removeChild(ghost);
+            ghost = null;
+          };
+          if (ghost) {
+            ghost.addEventListener('animationend', dropGhost, { once: true });
+            window.setTimeout(dropGhost, 700);
+          }
+        }
+        window.setTimeout(() => {
+          leaveBypass = true;
+          try { el.click(); } finally { leaveBypass = false; leaving.value = false; }
+        }, 0);
+      };
+      document.addEventListener('click', onLeavePointer, true);
       const portraitCache = new Map();
       const PORTRAIT_TTL = 30 * 60 * 1000;
       let portraitToken = 0;
@@ -2583,9 +3122,19 @@ function createPlayerPage(ctx) {
       watch(cover, (v) => extractPalette(v), { immediate: true });
       const rootStyle = computed(() => {
         const p = palette.value;
-        if (!p || p.length < 3) return null;
-        return { '--pz-c1': p[0], '--pz-c2': p[1], '--pz-c3': p[2] };
+        const base = {};
+        if (p && p.length >= 3) { base['--pz-c1'] = p[0]; base['--pz-c2'] = p[1]; base['--pz-c3'] = p[2]; }
+        const px = Math.round((playerBlur.value / 100) * 40 * 100) / 100;
+        base['--pz-pp-bg-blur'] = px + 'px';
+        return base;
       });
+      const styleModifier = computed(() => {
+        const s = playerStyle.value;
+        if (s === 'portrait') return ' is-portrait';
+        if (s === 'cover') return ' is-cover';
+        return '';
+      });
+      const styleBgImage = computed(() => (playerStyle.value === 'cover' ? cover.value : artistPhoto.value));
       const trackEl = ref(null);
       const dragging = ref(false);
       const preview = ref(null);
@@ -2739,12 +3288,12 @@ function createPlayerPage(ctx) {
       document.documentElement.classList.add('prism-pp-skin');
       const onResizeLyrics = () => { if (Date.now() < lyricHoldUntil) return; padLyrics(); if (lyricRaf) return; syncLyrics(true); };
       window.addEventListener('resize', onResizeLyrics);
-      if (ctx.vue.onUnmounted) ctx.vue.onUnmounted(() => { window.clearTimeout(lyricSyncTimer); window.clearTimeout(lyricHoldTimer); document.removeEventListener('click', closeQuality); window.removeEventListener('resize', onResizeLyrics); document.documentElement.classList.remove('prism-pp-open');
+      if (ctx.vue.onUnmounted) ctx.vue.onUnmounted(() => { window.clearTimeout(lyricSyncTimer); window.clearTimeout(lyricHoldTimer); document.removeEventListener('click', closeQuality); document.removeEventListener('click', onLeavePointer, true); window.removeEventListener('resize', onResizeLyrics); document.documentElement.classList.remove('prism-pp-open');
         document.documentElement.classList.remove('prism-pp-skin'); });
 
       return () => {
-        const root = build('div', { class: 'pz-pp' + (playerStyle.value === 'portrait' ? ' is-portrait' : ''), style: rootStyle.value }, [
-          build('div', { class: 'pz-pp-portrait', style: artistPhoto.value ? { backgroundImage: 'url("' + artistPhoto.value + '")' } : null }, []),
+        const root = build('div', { class: 'pz-pp' + styleModifier.value + (leaving.value ? ' is-leaving' : ''), style: rootStyle.value }, [
+          build('div', { class: 'pz-pp-portrait', style: styleBgImage.value ? { backgroundImage: 'url("' + styleBgImage.value + '")' } : null }, []),
           build('div', { class: 'pz-pp-topglow' }, []),
           build('div', {
             class: 'pz-pp-bg',
@@ -2836,6 +3385,12 @@ function createPlayerPage(ctx) {
               }, [
                 build('div', { class: 'pz-pp-track-bg' }, []),
                 build('div', { class: 'pz-pp-track-fill', style: { width: shownPct.value + '%' } }, []),
+                build('div', { class: 'pz-pp-track-climax' }, climaxTicks.value.map((tick) =>
+                  build('span', {
+                    key: tick.key,
+                    class: 'pz-pp-climax-tick',
+                    style: { left: 'calc(' + tick.pct.toFixed(3) + '% - 1px)' },
+                  }, []))),
                 build('div', { class: 'pz-pp-track-dot', style: { left: shownPct.value + '%' } }, []),
               ]),
               build('div', { class: 'pz-pp-times' }, [
@@ -2991,6 +3546,7 @@ function normalizeSettings(value) {
 
   return {
     settingsPage: source.settingsPage !== false,
+    pageScale: boundedInt(source.pageScale, PAGE_SCALE_MIN, 100, DEFAULT_SETTINGS.pageScale),
     motionBlur: source.motionBlur !== false,
     playerStyle: PLAYER_STYLES.includes(String(source.playerStyle))
       ? String(source.playerStyle)
@@ -3029,6 +3585,9 @@ function validateSettings(values) {
   const settings = normalizeSettings(values);
   return (
     typeof settings.settingsPage === 'boolean' &&
+    Number.isFinite(settings.pageScale) &&
+    settings.pageScale >= PAGE_SCALE_MIN &&
+    settings.pageScale <= 100 &&
     typeof settings.motionBlur === 'boolean' &&
     PLAYER_STYLES.includes(settings.playerStyle) &&
     MOODS.includes(settings.mood) &&
@@ -3066,6 +3625,7 @@ function applySettings(raw) {
   root.classList.toggle('prism-cover-spin', settings.coverSpin && settings.roundCover);
   root.classList.toggle('prism-player-glass-off', !settings.playerGlass);
   root.classList.toggle('prism-motion-blur', settings.motionBlur !== false);
+  syncPageScale();
   // 侧栏/正文固定用“标准”三档值，只有播放条跟着滑块走（内联变量优先级高于类上的默认值）
   root.classList.remove('prism-light-glass-low', 'prism-light-glass-high');
   root.classList.add('prism-light-glass-mid');
@@ -3119,7 +3679,7 @@ function syncCustomBgLayer(settings) {
 // ── 主题设置面板（主题中心 → 当前主题）───────────────────────────────────
 
 function createThemeSettings(ctx) {
-  const { defineComponent, defineAsyncComponent, h } = ctx.vue;
+  const { defineComponent, defineAsyncComponent, h, ref } = ctx.vue;
   const Switch = defineAsyncComponent(ctx.ui.components.Switch);
   const Select = defineAsyncComponent(ctx.ui.components.Select);
 
@@ -3127,15 +3687,16 @@ function createThemeSettings(ctx) {
     name: 'PrismThemeSettings',
     setup() {
       const theme = ctx.theme.useTheme();
+      const pageMode = ref(readSettingsPageMode());
 
       const patch = (value) => theme.updateSettings({ ...theme.settings.value, ...value });
 
       // 0–N 的透明度滑块行：标题/说明在上，滑块 + 百分比在下（抽屉太窄，一行放不下）。
       // 拖动时先改 CSS 变量做实时预览，松手（change）才写回设置。
-      const opacityRow = ({ title, hint, max, value, apply, commit }) => {
+      const opacityRow = ({ title, hint, max, min = 0, value, apply, commit }) => {
         const label = { el: null };
-        const toPercent = (v) => `${(v / max) * 100}%`;
-        const clamp = (v) => Math.min(max, Math.max(0, Math.round(Number(v) || 0)));
+        const toPercent = (v) => `${((v - min) / (max - min)) * 100}%`;
+        const clamp = (v) => Math.min(max, Math.max(min, Math.round(Number(v) || 0)));
         return h(
           'div',
           {
@@ -3151,7 +3712,7 @@ function createThemeSettings(ctx) {
               h('input', {
                 type: 'range',
                 class: 'prism-glass-range',
-                min: '0',
+                min: String(min),
                 max: String(max),
                 step: '1',
                 value: String(value),
@@ -3449,6 +4010,32 @@ function createThemeSettings(ctx) {
           }),
               ])
             : null,
+          row(
+            '整页设置',
+            '开启后设置以整页形式打开，关闭则使用原来的弹窗形式',
+            () =>
+              h(Switch, {
+                modelValue: pageMode.value,
+                'aria-label': '整页设置',
+                'onUpdate:modelValue': (value) => {
+                  pageMode.value = writeSettingsPageMode(value !== false);
+                },
+              }),
+          ),
+          opacityRow({
+            title: '页面缩放',
+            hint: '只缩放右侧页面，顶栏与播放条保持不变',
+            max: 100,
+            min: PAGE_SCALE_MIN,
+            value: Math.min(100, theme.settings.value.pageScale ?? DEFAULT_SETTINGS.pageScale),
+            apply: (v) => {
+              const kValue = Math.max(PAGE_SCALE_MIN, v) / 100;
+              const root = document.documentElement;
+              root.style.setProperty('--pz-page-k', kValue.toFixed(4));
+              root.classList.toggle('prism-page-scaled', kValue < 1);
+            },
+            commit: (v) => patch({ pageScale: v }),
+          }),
           toggle('playerGlass', '播放条磨砂', '底部播放条使用半透明磨砂玻璃'),
                     row(
             '动画模糊',
@@ -3997,18 +4584,24 @@ function effectLitEdges() {
         const box = el.getBoundingClientRect();
         if (box.bottom < -240 || box.top > vh + 240) continue;
         count += 1;
+        // 页面缩放用的是 transform: scale()，getBoundingClientRect 会返回缩放后的尺寸；
+        // 而描边 SVG 没有 viewBox、坐标按 CSS px 画，用 rect 会把高光画小一圈、看起来整体偏移。
+        // 所以「绘制用」的尺寸统一改成不受 transform 影响的布局尺寸 offsetWidth/offsetHeight。
+        const boxW = el.offsetWidth || box.width;
+        const boxH = el.offsetHeight || box.height;
+        const paintBox = boxW === box.width && boxH === box.height ? box : { width: boxW, height: boxH };
         if (el.hasAttribute(MARK)) {
           const svg = el.querySelector(':scope > svg.' + SVG_CLS);
-          const style = readStyle(getComputedStyle(el), box);
+          const style = readStyle(getComputedStyle(el), paintBox);
           const key = style.key;
-          const cardLike = isCardBox(box);
+          const cardLike = isCardBox(paintBox);
           const classOk =
             el.classList.contains(CLS) &&
             el.classList.contains(HOST_CLS) &&
             el.classList.contains(CARD_CLS) === cardLike;
           const paintNeeded = !svg || el.__prismLitKey !== key;
           if (!paintNeeded && classOk) continue;
-          jobs.push({ el, box, style, paintNeeded, cardLike });
+          jobs.push({ el, box: paintBox, style, paintNeeded, cardLike });
           continue;
         }
         const cs = getComputedStyle(el);
@@ -4018,10 +4611,10 @@ function effectLitEdges() {
         if (!isGlass(cs, el)) continue;
         jobs.push({
           el,
-          box,
-          style: readStyle(cs, box),
+          box: paintBox,
+          style: readStyle(cs, paintBox),
           fresh: true,
-          cardLike: isCardBox(box),
+          cardLike: isCardBox(paintBox),
           host: cs.position === 'static',
         });
       }
@@ -4802,13 +5395,6 @@ function defineSettingsPage(ctx) {
         ]);
     },
   });
-
-  try {
-    Promise.resolve(ctx.storage.get(SETTINGS_PAGE_KEY)).then((stored) => {
-      const next = stored !== false;
-      document.documentElement.dataset.prismSettingsPage = next ? '1' : '0';
-    });
-  } catch (error) {}
 
 }
 
