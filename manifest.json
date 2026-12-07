@@ -1,7 +1,7 @@
 {
   "id": "concept-version-style",
   "name": "概念版风格",
-  "version": "1.0.0",
+  "version": "1.0.15",
   "description": "修复酷狗概念版没有PC端的bug",
   "author": "尹东安",
   "icon": "icon.png",

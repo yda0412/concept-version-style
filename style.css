@@ -7902,10 +7902,13 @@ html:is(.prism-theme-active, .prism-pp-skin) .pz-pp .pz-pp-disc .pz-pp-disc-empt
 /* 页面缩放：只缩右侧页面内容（顶栏/播放条不动），纵向补偿高度保证底部不留白 */
 html.prism-theme-active.prism-page-scaled .main-content > div.flex-1 {
   flex: none !important;
-  height: calc((100% - var(--pz-page-top, 31px)) / var(--pz-page-k, 1)) !important;
-  transform: scale(var(--pz-page-k, 1)) !important;
-  transform-origin: top center !important;
-  will-change: transform;
+  width: calc(var(--pz-page-k, 1) * 100%) !important;
+  max-width: calc(var(--pz-page-k, 1) * 100%) !important;
+  margin-left: auto !important;
+  margin-right: auto !important;
+  height: 100% !important;
+  min-height: 0 !important;
+  transform: none !important;
 }
 
 
@@ -8018,4 +8021,103 @@ html.prism-theme-active:not(.dark) .home-view .pz-car-v2 .pz-car-dot.on {
   html.prism-theme-active .home-view .pz-car-v2 .pz-car-card-img {
     transform: none !important;
   }
+}
+
+/* ── 弹窗毛玻璃（主题中心 → 外观调整）──────────────────────────────────── */
+html.prism-theme-active {
+  --pz-popup-blur: 16px;
+  --pz-popup-alpha: 0.55;
+  --pz-popup-rgb: 36, 36, 40;
+  /* 内层与设置页 / 外观调整同色（深色 #242428），不再另用一档浅蓝灰 */
+  --pz-popup-rgb-inner: 36, 36, 40;
+}
+
+html.prism-theme-active:not(.dark) {
+  --pz-popup-rgb: 238, 244, 251;
+  --pz-popup-rgb-inner: 238, 244, 251;
+}
+
+/* 弹窗 / 抽屉 / 整页设置外框 */
+html.prism-theme-active.prism-popup-glass.prism-popup-glass.prism-popup-glass.prism-popup-glass.prism-popup-glass.prism-popup-glass :is(
+    .dialog-content,
+    .drawer-panel,
+    .global-settings-dialog,
+    .tb-search-panel
+  ) {
+  background: rgba(var(--pz-popup-rgb), var(--pz-popup-alpha)) !important;
+  -webkit-backdrop-filter: blur(var(--pz-popup-blur)) saturate(var(--pz-saturate)) !important;
+  backdrop-filter: blur(var(--pz-popup-blur)) saturate(var(--pz-saturate)) !important;
+}
+
+/* 气泡 / 下拉 / 右键菜单 / Toast */
+html.prism-theme-active.prism-popup-glass.prism-popup-glass.prism-popup-glass.prism-popup-glass.prism-popup-glass.prism-popup-glass :is(
+    .echo-popover-content,
+    .song-context-menu,
+    .echo-date-picker-content,
+    .sidebar-layout-popover,
+    .sleep-timer-popover,
+    .cast-popover,
+    .quality-popover,
+    .effect-popover,
+    .titlebar-more-menu,
+    .toast-card,
+    .app-tooltip-surface
+  ) {
+  background: rgba(var(--pz-popup-rgb-inner), var(--pz-popup-alpha)) !important;
+  -webkit-backdrop-filter: blur(var(--pz-popup-blur)) saturate(var(--pz-saturate)) !important;
+  backdrop-filter: blur(var(--pz-popup-blur)) saturate(var(--pz-saturate)) !important;
+}
+
+/* 整页设置的内层分区：跟着半透明，否则外框透、里面还是实心 */
+/* 注意：分区容器 .settings-section 必须保持全透明。它比色块高出"标题"那一段、
+   且自身是 0 圆角，一旦给它底色就会在带 8px 圆角的 .settings-card 上再盖一层
+   矩形色块，看起来就是"圆角没了"。色块只由 .settings-card 承担。 */
+html.prism-theme-active.prism-popup-glass.prism-popup-glass.prism-popup-glass.prism-popup-glass.prism-popup-glass.prism-popup-glass .global-settings-dialog .settings-section {
+  background: transparent !important;
+}
+
+html.prism-theme-active.prism-popup-glass.prism-popup-glass.prism-popup-glass.prism-popup-glass.prism-popup-glass.prism-popup-glass .global-settings-dialog .settings-sidebar,
+html.prism-theme-active.prism-popup-glass.prism-popup-glass.prism-popup-glass.prism-popup-glass.prism-popup-glass.prism-popup-glass .global-settings-dialog .settings-card {
+  background: rgba(var(--pz-popup-rgb-inner), calc(var(--pz-popup-alpha) * 0.5)) !important;
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+
+/* 这两个块是独立的小方块，给同样的半透明并补上圆角，避免出现直角 */
+html.prism-theme-active.prism-popup-glass.prism-popup-glass.prism-popup-glass.prism-popup-glass.prism-popup-glass.prism-popup-glass .global-settings-dialog .settings-card-header,
+html.prism-theme-active.prism-popup-glass.prism-popup-glass.prism-popup-glass.prism-popup-glass.prism-popup-glass.prism-popup-glass .global-settings-dialog .settings-empty {
+  background: rgba(var(--pz-popup-rgb-inner), calc(var(--pz-popup-alpha) * 0.5)) !important;
+  border-radius: 8px !important;
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+
+/* ── 其它弹层的内层色块 ──────────────────────────────────────────────────
+   以前内层是另一档浅蓝灰（#333a44），比设置页 / 外观调整的 #242428 浅一截，
+   所以只有这两个弹层看着"深"。现在内层和外层都用 --pz-popup-rgb-inner，
+   也就是设置页那块的颜色，所有弹层颜色终于一致。 */
+html.prism-theme-active.prism-popup-glass.prism-popup-glass.prism-popup-glass.prism-popup-glass.prism-popup-glass.prism-popup-glass :is(
+    .drawer-panel .queue-slides,
+    .drawer-panel .queue-header,
+    .echo-popover-content .sleep-timer-status,
+    .echo-popover-content .sleep-timer-custom,
+    .echo-popover-content .sleep-timer-action,
+    .effect-popover .effect-sidebar,
+    .effect-popover .effect-plaza,
+    .effect-popover .online-effect,
+    .add-to-dialog .add-to-group,
+    .add-to-dialog .add-to-list
+  ) {
+  background: rgba(var(--pz-popup-rgb-inner), calc(var(--pz-popup-alpha) * 0.5)) !important;
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+
+/* 队列行是「内容行」，玻璃化后不要变成一块块实心板 */
+html.prism-theme-active.prism-popup-glass.prism-popup-glass.prism-popup-glass.prism-popup-glass.prism-popup-glass.prism-popup-glass .drawer-panel .queue-row:not(.is-current) {
+  background: transparent !important;
+}
+
+html.prism-theme-active.prism-popup-glass.prism-popup-glass.prism-popup-glass.prism-popup-glass.prism-popup-glass.prism-popup-glass .floating-surface-arrow {
+  background: rgba(var(--pz-popup-rgb-inner), var(--pz-popup-alpha)) !important;
 }

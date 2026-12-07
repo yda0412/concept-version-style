@@ -92,6 +92,9 @@ const DEFAULT_SETTINGS = {
   coverSpin: false,
   glassOpacity: 50,
   playerGlass: true,
+  popupGlass: true,
+  popupGlassBlur: 50,
+  popupGlassOpacity: 55,
   customBg: '',
   customBgPreset: '',
   bgMode: 'mix',
@@ -106,8 +109,20 @@ let currentSettings = { ...DEFAULT_SETTINGS };
 // 右侧页面缩放：独立于宿主「界面缩放」，只缩右侧页面内容（顶栏与播放条不缩放）
 const PAGE_SCALE_MIN = 40;
 let pageScaleValue = -1;
+let scaleAtBoot = -1;
+let scaleReloadTimer = 0;
+// 宿主的 Vue 会用 :class 重写 <html> 的类名，把我们加的两个类一起冲掉；
+// 主题类一丢，全部 html.prism-theme-active 规则就失效（缩放宽度规则也在里面）。
+let themeActiveWanted = false;
 
 function syncPageScale() {
+  if (scaleAtBoot < 0) {
+    try {
+      scaleAtBoot = scalePercent();
+    } catch {
+      scaleAtBoot = 100;
+    }
+  }
   const root = document.documentElement;
   const percent = Math.min(
     100,
@@ -126,14 +141,108 @@ function syncPageScale() {
   }
   root.style.setProperty('--pz-page-k', k.toFixed(4));
   root.classList.add('prism-page-scaled');
+  // 宽度变化后宿主的虚拟网格会用旧列宽算位置，导致「推荐歌单」等区块空白；
+  // 这里轻推一下滚动容器，让它重新测量（1px 抖动几乎不可见）。
+  nudgeVirtualGrids();
+}
+
+// 让 vendor 的 virtual-grid 重新测量列宽/行高。
+// 实测：滚 1px / 发 resize 事件都无效（同一帧改动被合并、resize 也不触发重算），
+// 唯一可靠的做法是把网格 display:none 两帧再还原 —— 强制卸载重挂，它会按新宽度重排。
+function nudgeVirtualGrids() {
+  if (typeof requestAnimationFrame !== "function") return;
+  const pickGrids = () => Array.from(document.querySelectorAll(".virtual-grid"));
+  const pickCards = () =>
+    Array.from(document.querySelectorAll('[class*="playlist-card"]'));
+  const laid = () => {
+    const cards = pickCards();
+    if (!cards.length) return true; // 没有卡片就不必重试
+    return cards.some((c) => c.getBoundingClientRect().width > 0);
+  };
+  const flash = (done) => {
+    const grids = pickGrids().filter((g) => g.getBoundingClientRect().width > 0);
+    if (!grids.length) {
+      done();
+      return;
+    }
+    grids.forEach((g) => g.style.setProperty("display", "none", "important"));
+    void document.body.offsetHeight;
+    requestAnimationFrame(() => {
+      grids.forEach((g) => g.style.removeProperty("display"));
+      window.dispatchEvent(new Event("resize"));
+      requestAnimationFrame(done);
+    });
+  };
+  // 网格列宽是挂载时测的；缩放后可能测到 0 或旧值，所以「重挂 -> 校验 -> 重试」。
+  const attempt = (left) => {
+    flash(() => {
+      if (laid() || left <= 1) return;
+      window.setTimeout(() => attempt(left - 1), 160);
+    });
+  };
+  attempt(6);
+}
+
+// 换页后宿主会重新挂载网格（列宽可能又是旧的），所以换页后再补一次。
+let pageScaleRouteTimer = 0;
+function schedulePageScaleReflow() {
+  if (!document.documentElement.classList.contains("prism-page-scaled")) return;
+  if (pageScaleRouteTimer) window.clearTimeout(pageScaleRouteTimer);
+  pageScaleRouteTimer = window.setTimeout(() => {
+    pageScaleRouteTimer = 0;
+    pageScaleValue = -1;
+    syncPageScale();
+  }, 320);
+}
+
+function effectClassGuard() {
+  const root = document.documentElement;
+  let timer = 0;
+  const scalePercent = () => {
+    const p = Math.round(Number(currentSettings.pageScale) || 100);
+    return Math.min(100, Math.max(PAGE_SCALE_MIN, p));
+  };
+  const repair = () => {
+    timer = 0;
+    if (themeActiveWanted && !root.classList.contains(ACTIVE_CLASS)) {
+      root.classList.add(ACTIVE_CLASS);
+    }
+    const p = scalePercent();
+    if (p < 100) {
+      if (!root.classList.contains("prism-page-scaled")) {
+        root.classList.add("prism-page-scaled");
+      }
+      if (!root.style.getPropertyValue("--pz-page-k")) {
+        root.style.setProperty("--pz-page-k", (p / 100).toFixed(4));
+      }
+    }
+  };
+  const onChange = () => {
+    if (timer) return;
+    timer = window.setTimeout(repair, 60);
+  };
+  const mo = new MutationObserver(onChange);
+  mo.observe(root, { attributes: true, attributeFilter: ["class"] });
+  repair();
+  return () => {
+    mo.disconnect();
+    if (timer) window.clearTimeout(timer);
+  };
 }
 
 function effectPageScale() {
   const root = document.documentElement;
   pageScaleValue = -1;
   syncPageScale();
+  const onRoute = () => schedulePageScaleReflow();
+  window.addEventListener("hashchange", onRoute);
   return () => {
     pageScaleValue = -1;
+    window.removeEventListener("hashchange", onRoute);
+    if (pageScaleRouteTimer) {
+      window.clearTimeout(pageScaleRouteTimer);
+      pageScaleRouteTimer = 0;
+    }
     root.classList.remove('prism-page-scaled');
     root.style.removeProperty('--pz-page-k');
     root.style.removeProperty('--pz-page-top');
@@ -231,6 +340,7 @@ export function activate(ctx) {
   };
 
   const setActive = (enabled) => {
+    themeActiveWanted = enabled;
     root.classList.toggle(ACTIVE_CLASS, enabled);
     // 主界面主题可以单独关闭，但样式表必须保持开启：
     // 播放页皮肤（.pz-pp / .lyric-page）自身的规则要靠它渲染。
@@ -1356,6 +1466,7 @@ const EFFECTS = [
     effectScrollBlur,
     effectStyleRecommendRows,
     effectPageScale,
+    effectClassGuard,
     effectEditorCarousel,
     effectQualityTags,
     effectPlayerBackdrop,
@@ -3578,6 +3689,19 @@ function normalizeSettings(value) {
       DEFAULT_SETTINGS.bgBlur,
     ),
     customBgDim: boundedInt(source.customBgDim, 0, 70, DEFAULT_SETTINGS.customBgDim),
+    popupGlass: source.popupGlass !== false,
+    popupGlassBlur: boundedInt(
+      source.popupGlassBlur,
+      0,
+      100,
+      DEFAULT_SETTINGS.popupGlassBlur,
+    ),
+    popupGlassOpacity: boundedInt(
+      source.popupGlassOpacity,
+      0,
+      100,
+      DEFAULT_SETTINGS.popupGlassOpacity,
+    ),
   };
 }
 
@@ -3625,6 +3749,12 @@ function applySettings(raw) {
   root.classList.toggle('prism-cover-spin', settings.coverSpin && settings.roundCover);
   root.classList.toggle('prism-player-glass-off', !settings.playerGlass);
   root.classList.toggle('prism-motion-blur', settings.motionBlur !== false);
+  root.classList.toggle('prism-popup-glass', settings.popupGlass !== false);
+  root.style.setProperty(
+    '--pz-popup-blur',
+    `${((settings.popupGlassBlur / 100) * 32).toFixed(2)}px`,
+  );
+  root.style.setProperty('--pz-popup-alpha', (settings.popupGlassOpacity / 100).toFixed(3));
   syncPageScale();
   // 侧栏/正文固定用“标准”三档值，只有播放条跟着滑块走（内联变量优先级高于类上的默认值）
   root.classList.remove('prism-light-glass-low', 'prism-light-glass-high');
@@ -4034,9 +4164,53 @@ function createThemeSettings(ctx) {
               root.style.setProperty('--pz-page-k', kValue.toFixed(4));
               root.classList.toggle('prism-page-scaled', kValue < 1);
             },
-            commit: (v) => patch({ pageScale: v }),
+            commit: (v) => {
+              patch({ pageScale: v });
+              const base = scaleAtBoot > 0 ? scaleAtBoot : 100;
+              if (Math.abs(v - base) >= 1) {
+                window.clearTimeout(scaleReloadTimer);
+                scaleReloadTimer = window.setTimeout(() => location.reload(), 600);
+              }
+            },
           }),
           toggle('playerGlass', '播放条磨砂', '底部播放条使用半透明磨砂玻璃'),
+          toggle('popupGlass', '弹窗毛玻璃', '设置、抽屉、菜单等弹出层使用半透明磨砂玻璃'),
+          theme.settings.value.popupGlass !== false
+            ? opacityRow({
+                title: '弹窗模糊',
+                hint: '弹出层背后内容的模糊强度',
+                max: 100,
+                value: Math.min(
+                  100,
+                  theme.settings.value.popupGlassBlur ?? DEFAULT_SETTINGS.popupGlassBlur,
+                ),
+                apply: (v) => {
+                  document.documentElement.style.setProperty(
+                    '--pz-popup-blur',
+                    `${((v / 100) * 32).toFixed(2)}px`,
+                  );
+                },
+                commit: (v) => patch({ popupGlassBlur: v }),
+              })
+            : null,
+          theme.settings.value.popupGlass !== false
+            ? opacityRow({
+                title: '弹窗透明度',
+                hint: '越小越透，背景越清晰',
+                max: 100,
+                value: Math.min(
+                  100,
+                  theme.settings.value.popupGlassOpacity ?? DEFAULT_SETTINGS.popupGlassOpacity,
+                ),
+                apply: (v) => {
+                  document.documentElement.style.setProperty(
+                    '--pz-popup-alpha',
+                    (v / 100).toFixed(3),
+                  );
+                },
+                commit: (v) => patch({ popupGlassOpacity: v }),
+              })
+            : null,
                     row(
             '动画模糊',
             '实验性功能，Bug 较多，暂不维护',
