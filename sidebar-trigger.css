@@ -1,0 +1,44 @@
+html.plugin-window,
+body.plugin-window,
+#app {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  background: transparent !important;
+}
+
+html.plugin-window * {
+  box-sizing: border-box;
+}
+
+.pz-trigger-root {
+  position: relative;
+  display: flex;
+  width: 100%;
+  height: 100%;
+  align-items: center;
+  justify-content: flex-end;
+  background: transparent !important;
+  cursor: pointer;
+}
+
+.pz-trigger-handle {
+  width: 4px;
+  height: 56px;
+  border-radius: 4px 0 0 4px;
+  background: linear-gradient(180deg, #7fe3ff, #3d9bff);
+  box-shadow: 0 0 12px rgba(61, 155, 255, 0.42);
+  opacity: 0.84;
+  transform-origin: right center;
+  transition:
+    opacity 180ms ease,
+    transform 180ms ease;
+  pointer-events: none;
+}
+
+.pz-trigger-root:hover .pz-trigger-handle {
+  opacity: 1;
+  transform: scaleX(1.35);
+}

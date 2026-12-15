@@ -1,7 +1,7 @@
 {
   "id": "concept-version-style",
   "name": "概念版风格",
-  "version": "1.0.15",
+  "version": "1.0.24",
   "description": "修复酷狗概念版没有PC端的bug",
   "author": "尹东安",
   "icon": "icon.png",
@@ -17,5 +17,53 @@
   },
   "requires": {
     "echoMusicVersion": ">=2.3.2-beta.7"
+  },
+  "contributes": {
+    "windows": [
+      {
+        "id": "sidebar",
+        "type": "floating",
+        "title": "概念版右侧栏",
+        "main": "sidebar.js",
+        "style": "style.css",
+        "defaultWidth": 230,
+        "defaultHeight": 760,
+        "minWidth": 230,
+        "minHeight": 320,
+        "maxWidth": 230,
+        "maxHeight": 3000,
+        "position": "center",
+        "transparent": true,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "resizable": false,
+        "movable": false,
+        "rememberBounds": false,
+        "allowOutsideWorkArea": false,
+        "acceptFirstMouse": true
+      },
+      {
+        "id": "sidebar-trigger",
+        "type": "floating",
+        "title": "右侧栏贴边把手",
+        "main": "sidebar-trigger.js",
+        "style": "sidebar-trigger.css",
+        "defaultWidth": 6,
+        "defaultHeight": 64,
+        "minWidth": 6,
+        "minHeight": 64,
+        "maxWidth": 6,
+        "maxHeight": 64,
+        "position": "center",
+        "transparent": true,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "resizable": false,
+        "movable": false,
+        "rememberBounds": false,
+        "allowOutsideWorkArea": false,
+        "acceptFirstMouse": true
+      }
+    ]
   }
 }

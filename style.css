@@ -548,7 +548,8 @@ html.prism-theme-active .sidebar.is-rail {
 
 /* 玻璃的“料”画在装饰层上：宿主的「透明窗口背景」偏好会用 !important
    清掉 .sidebar 的 background，但不会碰 .sidebar-decoration。 */
-html.prism-theme-active .sidebar-decoration {
+html.prism-theme-active .sidebar-decoration,
+html.prism-theme-active .prism-right-sidebar-tint {
   z-index: 0;
   background:
     linear-gradient(
@@ -560,11 +561,13 @@ html.prism-theme-active .sidebar-decoration {
     linear-gradient(180deg, rgba(255, 255, 255, 0.06), rgba(255, 255, 255, 0.012));
 }
 
-html.prism-theme-active.dark .sidebar-decoration {
+html.prism-theme-active.dark .sidebar-decoration,
+html.prism-theme-active.dark .prism-right-sidebar-tint {
   opacity: var(--pz-dark-sidebar-opacity, 0.78);
 }
 
-html.prism-theme-active:not(.dark) .sidebar-decoration {
+html.prism-theme-active:not(.dark) .sidebar-decoration,
+html.prism-theme-active:not(.dark) .prism-right-sidebar-tint {
   background: rgba(247, 251, 254, var(--pz-light-sidebar-alpha, 0.52));
 }
 
@@ -581,7 +584,8 @@ html.prism-theme-active .sidebar .scrollbar-wrap {
 
 /* 玻璃的斜向反光 + 顶部一道冷色棱线（参考图里每块玻璃的上沿） */
 html.prism-theme-active .sidebar::before,
-html.prism-theme-active .player-bar-container::before {
+html.prism-theme-active .player-bar-container::before,
+html.prism-theme-active .prism-right-sidebar-panel::before {
   content: '';
   position: absolute;
   inset: 0;
@@ -597,7 +601,8 @@ html.prism-theme-active .player-bar-container::before {
 }
 
 html.prism-theme-active .sidebar::after,
-html.prism-theme-active .player-bar-container::after {
+html.prism-theme-active .player-bar-container::after,
+html.prism-theme-active .prism-right-sidebar-panel::after {
   content: '';
   position: absolute;
   top: 0;
@@ -618,7 +623,8 @@ html.prism-theme-active .player-bar-container::after {
 }
 
 html.prism-theme-active:not(.dark) .sidebar::after,
-html.prism-theme-active:not(.dark) .player-bar-container::after {
+html.prism-theme-active:not(.dark) .player-bar-container::after,
+html.prism-theme-active:not(.dark) .prism-right-sidebar-panel::after {
   background: linear-gradient(
     90deg,
     transparent,
@@ -874,6 +880,32 @@ html.prism-theme-active .shortcut-remove:hover {
   background: rgba(255, 255, 255, 0.12);
 }
 
+/* 5.3.1 常用功能玻璃板：关闭后列表行不再各自带一块底板，只保留悬停/选中态 */
+html.prism-theme-active:not(.prism-shortcut-glass) .sidebar-shortcuts :is(.shortcut-card, .shortcut-add) {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+  transform: none;
+}
+
+html.prism-theme-active:not(.prism-shortcut-glass) .sidebar-shortcuts :is(.shortcut-card, .shortcut-add):hover {
+  background: var(--pz-glass-hover);
+  border-color: transparent;
+  box-shadow: none;
+  transform: none;
+}
+
+html.prism-theme-active:not(.prism-shortcut-glass) .sidebar-shortcuts .shortcut-card.prism-tile-active {
+  background: color-mix(in srgb, var(--pz-accent) 13%, transparent);
+  border-color: transparent;
+  box-shadow: none;
+}
+
+/* 关掉底板时，行本身的描边 SVG 也一并隐藏，否则还剩一圈发亮的细边 */
+html.prism-theme-active:not(.prism-shortcut-glass) .sidebar-shortcuts :is(.shortcut-card, .shortcut-add) > .prism-lit-svg {
+  display: none !important;
+}
+
 /* 5.4 创建菜单 */
 html.prism-theme-active .sidebar-create-menu {
   padding: 6px;
@@ -932,6 +964,517 @@ html.prism-theme-active .sidebar-rail-tabs {
 html.prism-theme-active .sidebar-rail-tab-indicator {
   background: var(--pz-glass-strong);
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.24);
+}
+
+/* ── 5.6 右侧栏 ──────────────────────────────────────────────────────────
+   固定 230px 宽，不跟左侧栏一起收窄 / 展宽；开关只控制显示与隐藏。
+   样式与左侧栏一致：透明底、不要圆角外框，只在最左沿用一条竖线分隔。 */
+
+html.prism-theme-active .prism-right-sidebar {
+  position: relative;
+  flex: 0 0 auto;
+  width: 230px;
+  height: 100%;
+  min-width: 0;
+  overflow: hidden;
+  transition: width 0.24s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+html.prism-theme-active .prism-right-sidebar.is-closed {
+  width: 0;
+  pointer-events: none;
+}
+
+/* 与左侧 .sidebar-wrapper::after 同宽同色，只是贴在右侧栏容器的最左沿 */
+html.prism-theme-active .prism-right-sidebar::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 0;
+  bottom: 0;
+  width: 1px;
+  background: rgba(128, 128, 128, 0.26);
+  pointer-events: none;
+  z-index: 6;
+  transition: opacity 0.16s ease;
+}
+
+html.prism-theme-active .prism-right-sidebar.is-closed::before {
+  opacity: 0;
+}
+
+html.prism-theme-active.dark .prism-right-sidebar::before {
+  background: rgba(255, 255, 255, 0.16);
+}
+
+/* 和左侧一样不走玻璃：清掉描边、圆角、阴影、模糊与斜向高光 */
+html.prism-theme-active .prism-right-sidebar-panel,
+html.prism-theme-active .prism-right-sidebar-tint {
+  background: transparent !important;
+  background-image: none !important;
+  border: none !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+
+html.prism-theme-active .prism-right-sidebar-panel {
+  position: absolute;
+  inset: 8px;
+  z-index: 1;
+  overflow: hidden;
+  transition:
+    opacity 0.18s ease,
+    visibility 0.18s;
+}
+
+html.prism-theme-active .prism-right-sidebar.is-closed .prism-right-sidebar-panel {
+  visibility: hidden;
+  opacity: 0;
+}
+
+html.prism-theme-active .prism-right-sidebar-panel::before,
+html.prism-theme-active .prism-right-sidebar-panel::after {
+  content: none !important;
+  opacity: 0 !important;
+}
+
+html.prism-theme-active .prism-right-sidebar-tint {
+  position: absolute;
+  inset: 0;
+  opacity: 0 !important;
+  pointer-events: none;
+}
+
+html.prism-theme-active .prism-right-sidebar-body {
+  position: relative;
+  z-index: 1;
+  width: 214px;
+  height: 100%;
+  min-height: 0;
+}
+
+/* 5.7 右侧栏内容：封面 / 歌名 / 歌手 / 进度条 / 播放键 / 喜欢·模式·音效 / 播放列表 */
+html.prism-theme-active .pz-rs {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  box-sizing: border-box;
+  padding: 14px 10px 10px;
+  color: var(--text-main, #f2f7fa);
+  font-size: 12px;
+}
+
+html.prism-theme-active .pz-rs-svg {
+  display: block;
+  width: 20px;
+  height: 20px;
+  pointer-events: none;
+}
+
+html.prism-theme-active .pz-rs-cover-wrap {
+  display: flex;
+  flex: 0 0 auto;
+  justify-content: center;
+  padding: 2px 0 12px;
+}
+
+html.prism-theme-active .pz-rs-cover {
+  position: relative;
+  width: min(140px, 100%);
+  aspect-ratio: 1 / 1;
+  border: 1px solid var(--pz-line);
+  border-radius: 50%;
+  background: var(--pz-glass-card);
+  overflow: hidden;
+}
+
+html.prism-theme-active .pz-rs-cover::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: radial-gradient(120% 120% at 30% 18%, rgba(255, 255, 255, 0.16), transparent 44%);
+  pointer-events: none;
+}
+
+html.prism-theme-active .pz-rs-cover-img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  animation: pz-rs-spin 24s linear infinite;
+  animation-play-state: paused;
+  will-change: transform;
+}
+
+html.prism-theme-active .pz-rs.is-playing .pz-rs-cover-img {
+  animation-play-state: running;
+}
+
+html.prism-theme-active .pz-rs-cover-empty {
+  display: grid;
+  width: 100%;
+  height: 100%;
+  place-items: center;
+  color: color-mix(in srgb, var(--text-main, #f2f7fa) 35%, transparent);
+}
+
+@keyframes pz-rs-spin {
+  to { transform: rotate(360deg); }
+}
+
+html.prism-theme-active .pz-rs-meta {
+  flex: 0 0 auto;
+  padding: 0 4px 10px;
+  text-align: center;
+}
+
+html.prism-theme-active .pz-rs-title {
+  overflow: hidden;
+  color: var(--text-main, #f2f7fa);
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1.35;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+html.prism-theme-active .pz-rs-artist {
+  margin-top: 2px;
+  overflow: hidden;
+  color: var(--text-secondary, rgba(242, 247, 250, 0.62));
+  font-size: 12px;
+  line-height: 1.4;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+html.prism-theme-active .pz-rs-progress {
+  flex: 0 0 auto;
+  padding: 0 4px 4px;
+}
+
+html.prism-theme-active .pz-rs-track {
+  position: relative;
+  display: flex;
+  align-items: center;
+  height: 16px;
+  cursor: pointer;
+  touch-action: none;
+}
+
+html.prism-theme-active .pz-rs-track-bg,
+html.prism-theme-active .pz-rs-track-fill {
+  position: absolute;
+  left: 0;
+  height: 4px;
+  border-radius: var(--pz-r-pill);
+  pointer-events: none;
+}
+
+html.prism-theme-active .pz-rs-track-bg {
+  right: 0;
+  background: var(--pz-glass-strong);
+}
+
+html.prism-theme-active .pz-rs-track-fill {
+  background: linear-gradient(90deg, var(--pz-accent), var(--pz-accent-2));
+}
+
+html.prism-theme-active .pz-rs-track-dot {
+  position: absolute;
+  top: 50%;
+  width: 10px;
+  height: 10px;
+  margin-top: -5px;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--pz-accent) 55%, transparent);
+  transform: translateX(-50%);
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity var(--pz-dur-fast) var(--pz-ease-standard);
+}
+
+html.prism-theme-active .pz-rs-track:hover .pz-rs-track-dot,
+html.prism-theme-active .pz-rs-track.is-dragging .pz-rs-track-dot {
+  opacity: 1;
+}
+
+html.prism-theme-active .pz-rs-times {
+  display: flex;
+  justify-content: space-between;
+  margin-top: 2px;
+  color: var(--text-secondary, rgba(242, 247, 250, 0.62));
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.2;
+}
+
+html.prism-theme-active .pz-rs-transport {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  padding: 8px 0 4px;
+}
+
+html.prism-theme-active .pz-rs-ctl,
+html.prism-theme-active .pz-rs-tool,
+html.prism-theme-active .pz-rs-queue-row {
+  padding: 0;
+  border: 0;
+  color: inherit;
+  font: inherit;
+  appearance: none;
+  -webkit-appearance: none;
+}
+
+html.prism-theme-active .pz-rs-ctl {
+  display: grid;
+  width: 38px;
+  height: 38px;
+  place-items: center;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--text-main, #f2f7fa);
+  cursor: pointer;
+  transition:
+    background-color var(--pz-dur-fast) var(--pz-ease-standard),
+    transform var(--pz-dur-fast) var(--pz-ease-standard);
+}
+
+html.prism-theme-active .pz-rs-ctl:hover {
+  background: var(--pz-glass-hover);
+}
+
+html.prism-theme-active .pz-rs-ctl:active {
+  transform: scale(0.94);
+}
+
+html.prism-theme-active .pz-rs-play {
+  width: 48px;
+  height: 48px;
+  background: linear-gradient(160deg, var(--pz-accent), var(--pz-accent-deep));
+  color: var(--pz-accent-ink, #ffffff);
+}
+
+html.prism-theme-active .pz-rs-play:hover {
+  background: linear-gradient(160deg, var(--pz-accent-2), var(--pz-accent));
+}
+
+html.prism-theme-active .pz-rs-play .pz-rs-svg {
+  width: 22px;
+  height: 22px;
+}
+
+html.prism-theme-active .pz-rs-tools {
+  display: flex;
+  flex: 0 0 auto;
+  justify-content: center;
+  gap: 6px;
+  padding: 0 0 8px;
+}
+
+html.prism-theme-active .pz-rs-tool {
+  display: grid;
+  width: 34px;
+  height: 34px;
+  place-items: center;
+  border-radius: 50%;
+  background: transparent;
+  color: color-mix(in srgb, var(--text-main, #f2f7fa) 68%, transparent);
+  cursor: pointer;
+  transition:
+    background-color var(--pz-dur-fast) var(--pz-ease-standard),
+    color var(--pz-dur-fast) var(--pz-ease-standard),
+    transform var(--pz-dur-fast) var(--pz-ease-standard);
+}
+
+html.prism-theme-active .pz-rs-tool:hover {
+  background: var(--pz-glass-hover);
+  color: var(--text-main, #f2f7fa);
+}
+
+html.prism-theme-active .pz-rs-tool:active {
+  transform: scale(0.94);
+}
+
+html.prism-theme-active .pz-rs-tool.is-active {
+  color: var(--pz-accent);
+}
+
+html.prism-theme-active .pz-rs-tool.is-fav {
+  color: var(--pz-heart);
+}
+
+html.prism-theme-active .pz-rs-tool .pz-rs-svg {
+  width: 18px;
+  height: 18px;
+}
+
+html.prism-theme-active .pz-rs-queue {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+  padding-top: 8px;
+  border-top: 1px solid var(--pz-hairline);
+}
+
+html.prism-theme-active .pz-rs-queue-head {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 4px 6px;
+}
+
+html.prism-theme-active .pz-rs-queue-title {
+  color: var(--text-main, #f2f7fa);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+
+html.prism-theme-active .pz-rs-queue-count {
+  color: var(--text-secondary, rgba(242, 247, 250, 0.62));
+  font-size: 10px;
+  opacity: 0.7;
+}
+
+html.prism-theme-active .pz-rs-queue-list {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: 0 2px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+
+html.prism-theme-active .pz-rs-queue-inner {
+  position: relative;
+  width: 100%;
+}
+
+html.prism-theme-active .pz-rs-queue-row {
+  position: absolute;
+  right: 0;
+  left: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 42px;
+  padding: 0 6px;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-main, #f2f7fa);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color var(--pz-dur-fast) var(--pz-ease-standard);
+}
+
+html.prism-theme-active .pz-rs-queue-row:hover {
+  background: var(--pz-glass-hover);
+}
+
+html.prism-theme-active .pz-rs-queue-row.is-current {
+  background: color-mix(in srgb, var(--pz-accent) 16%, transparent);
+}
+
+html.prism-theme-active .pz-rs-queue-idx {
+  flex: 0 0 18px;
+  color: var(--text-secondary, rgba(242, 247, 250, 0.62));
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  opacity: 0.6;
+}
+
+html.prism-theme-active .pz-rs-queue-row.is-current .pz-rs-queue-idx {
+  color: var(--pz-accent);
+  opacity: 1;
+}
+
+html.prism-theme-active .pz-rs-queue-text {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+html.prism-theme-active .pz-rs-queue-name {
+  overflow: hidden;
+  font-size: 12px;
+  line-height: 1.35;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+html.prism-theme-active .pz-rs-queue-row.is-current .pz-rs-queue-name {
+  color: var(--pz-accent);
+}
+
+html.prism-theme-active .pz-rs-queue-artist {
+  overflow: hidden;
+  color: var(--text-secondary, rgba(242, 247, 250, 0.62));
+  font-size: 10px;
+  line-height: 1.35;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  opacity: 0.75;
+}
+
+html.prism-theme-active .pz-rs-queue-empty,
+html.prism-theme-active .pz-rs-empty {
+  padding: 18px 8px;
+  color: var(--text-secondary, rgba(242, 247, 250, 0.62));
+  font-size: 11px;
+  text-align: center;
+}
+
+html.prism-theme-active .pz-rs-empty {
+  flex: 1 1 auto;
+  display: grid;
+  place-items: center;
+}
+
+/* ── 5.8 底栏右侧的右侧栏开关 ─────────────────────────────────────────── */
+html.prism-theme-active .prism-rs-toggle-anchor {
+  position: relative;
+  display: inline-flex;
+  flex: 0 0 36px;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+}
+
+html.prism-theme-active .prism-rs-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+
+html.prism-theme-active .prism-rs-toggle svg {
+  display: block;
+  width: 20px;
+  height: 20px;
+  pointer-events: none;
 }
 
 /* ── §6 标题栏与搜索 ────────────────────────────────────────────────────── */
@@ -8120,4 +8663,13 @@ html.prism-theme-active.prism-popup-glass.prism-popup-glass.prism-popup-glass.pr
 
 html.prism-theme-active.prism-popup-glass.prism-popup-glass.prism-popup-glass.prism-popup-glass.prism-popup-glass.prism-popup-glass .floating-surface-arrow {
   background: rgba(var(--pz-popup-rgb-inner), var(--pz-popup-alpha)) !important;
+}
+
+/* 底栏右侧的右侧栏开关：开启时用主题色点亮，深色 / 浅色都要压过 .playback-action 的通用配色 */
+html.prism-theme-active .player-bar .player-bar-action-strip .prism-rs-toggle.is-active,
+html.prism-theme-active:not(.dark) .player-bar .player-bar-action-strip .prism-rs-toggle.is-active,
+html.prism-theme-active .player-bar .player-bar-action-strip .prism-rs-toggle.is-active:hover:not(:disabled),
+html.prism-theme-active:not(.dark) .player-bar .player-bar-action-strip .prism-rs-toggle.is-active:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--pz-accent) 14%, transparent);
+  color: var(--pz-accent);
 }

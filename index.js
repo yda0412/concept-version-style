@@ -92,6 +92,7 @@ const DEFAULT_SETTINGS = {
   coverSpin: false,
   glassOpacity: 50,
   playerGlass: true,
+  shortcutGlass: true,
   popupGlass: true,
   popupGlassBlur: 50,
   popupGlassOpacity: 55,
@@ -146,41 +147,57 @@ function syncPageScale() {
   nudgeVirtualGrids();
 }
 
-// 让 vendor 的 virtual-grid 重新测量列宽/行高。
-// 实测：滚 1px / 发 resize 事件都无效（同一帧改动被合并、resize 也不触发重算），
-// 唯一可靠的做法是把网格 display:none 两帧再还原 —— 强制卸载重挂，它会按新宽度重排。
+// 宿主 VirtualGrid 把「列表在滚动内容里的顶部位置」缓存了起来，只有它自己的
+// 宽度/条目变化或重新激活时才会重算。插件改了它上方的布局之后（首页把
+// 「编辑精选」用 order 提到最上面、把「风格推荐」压成三行），这份缓存就过期了：
+// 可见区间按旧位置算，滚到某些位置整段歌单会变成空白。
+// 实测滚 1px、派发 resize 都不会让它重算；唯一可靠的是让网格自身宽度变 1px，
+// 借它内部的 ResizeObserver 走一次 refresh(true)。只保持 80ms，肉眼看不出来。
+function jiggleVirtualGrid(grid, holdMs) {
+  if (!grid || grid.__pzJiggleTimer) return false;
+  // 同一个网格在短时间内只允许重测一次，避免宿主反复渲染时把它抖成永动机。
+  const now = performance.now();
+  if (grid.__pzJiggleLast && now - grid.__pzJiggleLast < 2000) return false;
+  const style = window.getComputedStyle(grid);
+  if (style.display === "none" || style.visibility === "hidden") return false;
+  const width = grid.getBoundingClientRect().width;
+  if (width <= 0) return false;
+  grid.__pzJiggleLast = now;
+  grid.__pzJigglePrev = {
+    width: grid.style.getPropertyValue("width"),
+    priority: grid.style.getPropertyPriority("width"),
+  };
+  grid.__pzJiggleTimer = window.setTimeout(
+    () => {
+      const prev = grid.__pzJigglePrev;
+      if (prev && prev.width) {
+        grid.style.setProperty("width", prev.width, prev.priority);
+      } else {
+        grid.style.removeProperty("width");
+      }
+      delete grid.__pzJiggleTimer;
+      delete grid.__pzJigglePrev;
+    },
+    Math.max(50, Number(holdMs) || 80),
+  );
+  grid.style.setProperty(
+    "width",
+    `${Math.max(1, width - 1).toFixed(2)}px`,
+    "important",
+  );
+  return true;
+}
+
+function jiggleVirtualGrids(selector, scope) {
+  const root = scope || document;
+  for (const grid of root.querySelectorAll(selector || ".virtual-grid")) {
+    jiggleVirtualGrid(grid);
+  }
+}
+
+// 缩放 / 换页后让宿主的虚拟列表按新宽度重新测量。
 function nudgeVirtualGrids() {
-  if (typeof requestAnimationFrame !== "function") return;
-  const pickGrids = () => Array.from(document.querySelectorAll(".virtual-grid"));
-  const pickCards = () =>
-    Array.from(document.querySelectorAll('[class*="playlist-card"]'));
-  const laid = () => {
-    const cards = pickCards();
-    if (!cards.length) return true; // 没有卡片就不必重试
-    return cards.some((c) => c.getBoundingClientRect().width > 0);
-  };
-  const flash = (done) => {
-    const grids = pickGrids().filter((g) => g.getBoundingClientRect().width > 0);
-    if (!grids.length) {
-      done();
-      return;
-    }
-    grids.forEach((g) => g.style.setProperty("display", "none", "important"));
-    void document.body.offsetHeight;
-    requestAnimationFrame(() => {
-      grids.forEach((g) => g.style.removeProperty("display"));
-      window.dispatchEvent(new Event("resize"));
-      requestAnimationFrame(done);
-    });
-  };
-  // 网格列宽是挂载时测的；缩放后可能测到 0 或旧值，所以「重挂 -> 校验 -> 重试」。
-  const attempt = (left) => {
-    flash(() => {
-      if (laid() || left <= 1) return;
-      window.setTimeout(() => attempt(left - 1), 160);
-    });
-  };
-  attempt(6);
+  jiggleVirtualGrids(".virtual-grid");
 }
 
 // 换页后宿主会重新挂载网格（列宽可能又是旧的），所以换页后再补一次。
@@ -801,17 +818,6 @@ export function activate(ctx) {
   }
 
 // ── 效果：风格推荐最多 3 行，多出的改为横向滚动 ──
-function pzJiggle(scroller) {
-    try {
-      const sc = scroller || document.querySelector(".page-scroll-area .scrollbar-wrap");
-      if (!sc) { return; }
-      const t = sc.scrollTop;
-      sc.scrollTop = t + 1;
-      sc.scrollTop = t;
-      window.dispatchEvent(new Event("resize"));
-    } catch (err) {}
-  }
-
 function effectStyleRecommendRows() {
   const CLS = 'prism-sg-rows';
   const END = 'prism-sg-end';
@@ -879,7 +885,9 @@ function effectStyleRecommendRows() {
     if (!document.documentElement.classList.contains(ACTIVE_CLASS)) return;
     for (const panel of document.querySelectorAll('.style-recommend-panel')) {
       panel.classList.add(CLS);
-      pzJiggle(null);
+      // 这里原来每轮都调用 pzJiggle：scan 由 MutationObserver 触发，pzJiggle 又会
+      // 改滚动位置并派发 resize，制造新的 DOM 变化，结果形成自激循环——首页会
+      // 每 0.7 秒左右抖动一次。重排现在交给 effectVirtualGridGuard 按需处理。
       const sec = panel.closest('.home-section');
       const prev = sec && sec.previousElementSibling;
       const next = sec && sec.nextElementSibling;
@@ -922,6 +930,127 @@ function effectStyleRecommendRows() {
     window.clearTimeout(late);
     if (frame) cancelAnimationFrame(frame);
     detach();
+  };
+}
+
+// ── 效果：首页虚拟列表空窗修复 ──
+// 宿主的虚拟网格缓存列表顶部位置。插件的首页改动（「编辑精选」提到顶部、
+// 「风格推荐」压成三行）以及宿主自己的异步数据加载，都会在上方内容高度变化后
+// 让缓存过期；表现就是「推荐歌单」正文空白、只剩标题。
+// 这里只在发现「有列表高度却一行都没渲染且在视口内」时让网格重测一次；
+// 布局签名变化只是提前安排这次体检，不会无条件抖动所有网格。同一个网格
+// 2 秒内最多重测一次，避免和宿主自己的渲染互相触发。
+function effectVirtualGridGuard() {
+  let layoutTimer = 0;
+  let checkTimer = 0;
+  let signature = "";
+
+  const active = () => document.documentElement.classList.contains(ACTIVE_CLASS);
+  const grids = () =>
+    Array.from(document.querySelectorAll(".home-view .virtual-grid")).filter(
+      (grid) => !grid.classList.contains("style-song-grid"),
+    );
+  const layoutOf = (view) => {
+    const parts = [];
+    for (const el of view.children) {
+      parts.push(`${Math.round(el.offsetTop)}:${Math.round(el.offsetHeight)}`);
+    }
+    return parts.join("|");
+  };
+  const checkLayout = () => {
+    if (!active()) return;
+    // 宽度试探期间量到的高度不算布局变化，否则每 700ms 会自己触发自己
+    if (Array.from(document.querySelectorAll(".virtual-grid")).some((g) => g.__pzJiggleTimer)) return;
+    const view = document.querySelector(".home-view");
+    if (!view) {
+      signature = "";
+      return;
+    }
+    const next = layoutOf(view);
+    if (next === signature) return;
+    signature = next;
+    // 上方高度变了只安排一次「空窗体检」；只有真的空了才重测，
+    // 不再不分青红皂白地抖动所有网格（那会和宿主自己的渲染互相触发）。
+    checkVisible(280);
+  };
+  const visibleBroken = () => {
+    const vh = window.innerHeight || document.documentElement.clientHeight;
+    const out = [];
+    for (const grid of grids()) {
+      if (grid.__pzJiggleTimer) continue;
+      // 有 wrapper 说明宿主已经算出了列表高度（loading / 真正空数据不会挂 wrapper）；
+      // 此时一行都没渲染，只可能是可见区间按过期的顶部位置算成了空。
+      if (!grid.querySelector(":scope > .virtual-grid-wrapper")) continue;
+      if (grid.querySelector(".virtual-grid-item")) continue;
+      const style = window.getComputedStyle(grid);
+      if (style.display === "none" || style.visibility === "hidden") continue;
+      const rect = grid.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) continue;
+      if (rect.bottom <= 0 || rect.top >= vh) continue;
+      out.push(grid);
+    }
+    return out;
+  };
+  const checkVisible = (delay) => {
+    window.clearTimeout(checkTimer);
+    checkTimer = window.setTimeout(
+      () => {
+        checkTimer = 0;
+        if (!active()) return;
+        for (const grid of visibleBroken()) jiggleVirtualGrid(grid);
+      },
+      delay == null ? 120 : delay,
+    );
+  };
+  const checkLayoutLater = (delay) => {
+    window.clearTimeout(layoutTimer);
+    layoutTimer = window.setTimeout(
+      () => {
+        layoutTimer = 0;
+        checkLayout();
+      },
+      delay == null ? 120 : delay,
+    );
+  };
+  const onRoute = () => {
+    signature = "";
+    checkLayoutLater(60);
+    checkVisible(300);
+  };
+  const onResize = () => {
+    checkLayoutLater(180);
+    checkVisible(240);
+  };
+  const onScroll = () => {
+    checkVisible();
+  };
+
+  window.addEventListener("hashchange", onRoute);
+  window.addEventListener("resize", onResize);
+  document.addEventListener("scroll", onScroll, { capture: true, passive: true });
+  const tick = window.setInterval(() => {
+    checkLayout();
+    checkVisible(0);
+  }, 700);
+  checkLayoutLater(120);
+  checkVisible(400);
+
+  return () => {
+    window.removeEventListener("hashchange", onRoute);
+    window.removeEventListener("resize", onResize);
+    document.removeEventListener("scroll", onScroll, { capture: true });
+    window.clearInterval(tick);
+    window.clearTimeout(layoutTimer);
+    window.clearTimeout(checkTimer);
+    for (const grid of document.querySelectorAll(".virtual-grid")) {
+      if (!grid.__pzJiggleTimer) continue;
+      window.clearTimeout(grid.__pzJiggleTimer);
+      const prev = grid.__pzJigglePrev;
+      if (prev && prev.width) grid.style.setProperty("width", prev.width, prev.priority);
+      else grid.style.removeProperty("width");
+      delete grid.__pzJiggleTimer;
+      delete grid.__pzJigglePrev;
+    }
   };
 }
 
@@ -1455,6 +1584,7 @@ const EFFECTS = [
     effectBootVeil,
     effectSystemTheme,
     effectPageSpacers,
+    () => effectRightSidebar(ctx),
     effectSidebarBrand,
     effectSidebarPlaylistCounts,
     effectCountBadges,
@@ -1465,6 +1595,7 @@ const EFFECTS = [
   effectMotionBlur,
     effectScrollBlur,
     effectStyleRecommendRows,
+    effectVirtualGridGuard,
     effectPageScale,
     effectClassGuard,
     effectEditorCarousel,
@@ -3670,6 +3801,7 @@ function normalizeSettings(value) {
       DEFAULT_SETTINGS.glassOpacity,
     ),
     playerGlass: source.playerGlass !== false,
+    shortcutGlass: source.shortcutGlass !== false,
     customBg,
     customBgPreset,
     bgMode: ['mix', 'image', 'none'].includes(String(source.bgMode))
@@ -3748,6 +3880,7 @@ function applySettings(raw) {
   root.classList.toggle('prism-round-cover-off', !settings.roundCover);
   root.classList.toggle('prism-cover-spin', settings.coverSpin && settings.roundCover);
   root.classList.toggle('prism-player-glass-off', !settings.playerGlass);
+  root.classList.toggle('prism-shortcut-glass', settings.shortcutGlass !== false);
   root.classList.toggle('prism-motion-blur', settings.motionBlur !== false);
   root.classList.toggle('prism-popup-glass', settings.popupGlass !== false);
   root.style.setProperty(
@@ -4174,6 +4307,7 @@ function createThemeSettings(ctx) {
             },
           }),
           toggle('playerGlass', '播放条磨砂', '底部播放条使用半透明磨砂玻璃'),
+          toggle('shortcutGlass', '常用功能玻璃板', '左侧栏「常用功能」列表项的半透明底板'),
           toggle('popupGlass', '弹窗毛玻璃', '设置、抽屉、菜单等弹出层使用半透明磨砂玻璃'),
           theme.settings.value.popupGlass !== false
             ? opacityRow({
@@ -5026,6 +5160,913 @@ function effectPageSpacers() {
       });
     },
   ]);
+}
+
+// 右侧栏内容：封面 / 歌名 / 歌手 / 进度条 / 播放控制 / 喜欢·模式·音效 / 播放列表。
+// 数据全部来自宿主 Pinia 的 player / playlist store；挂载一个独立的 Vue 小应用，
+// 让播放状态、进度与队列变化直接响应，不用轮询。
+function createRightSidebar(ctx, controller = null) {
+  const { defineComponent, h, computed, ref, watch, onMounted, onUnmounted, nextTick } = ctx.vue;
+  const ROW_H = 42;
+  const MODE_ORDER = ['list', 'single', 'random'];
+  const MODE_LABELS = { list: '列表循环', single: '单曲循环', random: '随机播放' };
+  const EXTRA_ICONS = {
+    effect: '<path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" d="M5 8v8M9 5v14M13 9v6M17 6v12M21 10v4"></path>',
+    heartFill: '<path fill="currentColor" stroke="none" d="M19.5 12.572L12 20l-7.5-7.428A5 5 0 1 1 12 6.006a5 5 0 1 1 7.5 6.572"></path>',
+    popout: '<rect x="3" y="4" width="18" height="16" rx="2" fill="none" stroke="currentColor" stroke-width="2"></rect><path d="M15 4v16" stroke="currentColor" stroke-width="2"></path><path d="M8 12h5M11 9l3 3-3 3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"></path>',
+  };
+  const icon = (name) => h('svg', {
+    class: 'pz-rs-svg',
+    viewBox: '0 0 24 24',
+    'aria-hidden': 'true',
+    innerHTML: EXTRA_ICONS[name] || PP_ICONS[name] || '',
+  });
+  const storeOf = (name) => {
+    try {
+      return (ctx.stores && ctx.stores[name]) || (ctx.pinia && ctx.pinia._s ? ctx.pinia._s.get(name) : null);
+    } catch (error) {
+      return null;
+    }
+  };
+  const warn = (label, error) => console.warn('[concept-version-style] 右侧栏' + label + '失败', error);
+  const settle = (result, label) => {
+    if (result && typeof result.catch === 'function') result.catch((error) => warn(label, error));
+    return result;
+  };
+  const trackKey = (song) => String((song && (song.id ?? song.mixSongId ?? song.audioId ?? song.fileId)) || '');
+  const songTitle = (song) => String((song && (song.name || song.title || song.songName)) || '未知歌曲');
+  const songArtist = (song) => {
+    const item = song || {};
+    const direct = item.artist || (Array.isArray(item.artists) ? item.artists.map((x) => x && x.name).filter(Boolean).join(' / ') : '');
+    return String(direct || '未知歌手');
+  };
+
+  return defineComponent({
+    name: 'PrismRightSidebar',
+    setup() {
+      const player = storeOf('player');
+      const playlist = storeOf('playlist');
+      if (!player) {
+        return () => h('div', { class: 'pz-rs' }, [
+          h('div', { class: 'pz-rs-empty' }, ['播放器尚未就绪']),
+        ]);
+      }
+
+      const track = computed(() => player.currentTrackSnapshot || {});
+      const title = computed(() => String(track.value.name || track.value.title || '未知歌曲'));
+      const artist = computed(() => songArtist(track.value));
+      const cover = computed(() => String(track.value.coverUrl || track.value.cover || ''));
+      const playing = computed(() => Boolean(player.isPlaying));
+      const duration = computed(() => Math.max(0, Number(player.duration) || 0));
+      const currentTime = computed(() => Math.max(0, Number(player.currentTime) || 0));
+
+      const favorite = computed(() => {
+        const item = track.value;
+        if (!item || !playlist || typeof playlist.isFavoriteSong !== 'function') return false;
+        try {
+          if (playlist.favorites) void playlist.favorites.length;
+          void playlist.favoritesLoaded;
+          return Boolean(playlist.isFavoriteSong(item));
+        } catch (error) {
+          return false;
+        }
+      });
+
+      const togglePlay = () => {
+        try { settle(player.togglePlay(), '播放 / 暂停'); } catch (error) { warn('播放 / 暂停', error); }
+      };
+      const prev = () => {
+        try { settle(player.prev(), '切到上一首'); } catch (error) { warn('切到上一首', error); }
+      };
+      const next = () => {
+        try { settle(player.next(), '切到下一首'); } catch (error) { warn('切到下一首', error); }
+      };
+      const toggleFavorite = () => {
+        const item = track.value;
+        if (!item || !playlist) return;
+        try {
+          const result = favorite.value
+            ? (typeof playlist.removeFavoriteSong === 'function' ? playlist.removeFavoriteSong(item) : playlist.removeFromFavorites(item.id))
+            : playlist.addToFavorites(item);
+          settle(result, '切换喜欢');
+        } catch (error) {
+          warn('切换喜欢', error);
+        }
+      };
+
+      const mode = computed(() => String(player.playMode || 'list'));
+      const modeLabel = computed(() => MODE_LABELS[mode.value] || mode.value || '列表循环');
+      const modeIcon = computed(() => (mode.value === 'random' ? 'shuffle' : mode.value === 'single' ? 'single' : 'loop'));
+      const cycleMode = () => {
+        const nextMode = MODE_ORDER[(MODE_ORDER.indexOf(mode.value) + 1) % MODE_ORDER.length];
+        try { settle(player.setPlayMode(nextMode), '切换播放模式'); } catch (error) { warn('切换播放模式', error); }
+      };
+
+      const effectOn = computed(() => {
+        const raw = player.audioEffect;
+        const value = typeof raw === 'string' ? raw : (raw && (raw.current || raw.effect || raw.name)) || 'none';
+        return Boolean(value && value !== 'none');
+      });
+      const openEffectPanel = () => {
+        const button = document.querySelector('button[aria-label="音效与均衡器"]');
+        if (button) { button.click(); return; }
+        try { if (ctx.toast && typeof ctx.toast.info === 'function') ctx.toast.info('请在播放条上打开音效面板'); } catch (error) {}
+      };
+
+      const preview = ref(null);
+      const dragging = ref(false);
+      const trackEl = ref(null);
+      const pct = computed(() => (duration.value > 0 ? Math.min(100, Math.max(0, (currentTime.value / duration.value) * 100)) : 0));
+      const shownPct = computed(() => (preview.value === null ? pct.value : preview.value));
+      const shownTime = computed(() => (preview.value === null ? currentTime.value : (preview.value / 100) * duration.value));
+      const ratioAt = (clientX) => {
+        const el = trackEl.value;
+        if (!el || typeof el.getBoundingClientRect !== 'function') return 0;
+        const rect = el.getBoundingClientRect();
+        return Math.min(1, Math.max(0, (clientX - rect.left) / (rect.width || 1)));
+      };
+      const commitAt = (clientX) => {
+        const ratio = ratioAt(clientX);
+        preview.value = null;
+        try { settle(player.seek(ratio * duration.value), '跳转进度'); } catch (error) { warn('跳转进度', error); }
+      };
+      const onTrackDown = (event) => {
+        dragging.value = true;
+        preview.value = ratioAt(event.clientX) * 100;
+        try { event.currentTarget.setPointerCapture(event.pointerId); } catch (error) {}
+      };
+      const onTrackMove = (event) => {
+        if (dragging.value) preview.value = ratioAt(event.clientX) * 100;
+      };
+      const onTrackUp = (event) => {
+        if (!dragging.value) return;
+        dragging.value = false;
+        commitAt(event.clientX);
+      };
+      const onTrackKey = (event) => {
+        if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+        event.preventDefault();
+        const delta = event.key === 'ArrowLeft' ? -5 : 5;
+        try {
+          settle(player.seek(Math.min(duration.value, Math.max(0, currentTime.value + delta))), '跳转进度');
+        } catch (error) {
+          warn('跳转进度', error);
+        }
+      };
+
+      const queueId = computed(() => String(player.currentSourceQueueId || (playlist && playlist.activeQueueId) || ''));
+      const songs = computed(() => {
+        const id = queueId.value;
+        const queue = playlist && playlist.playbackQueues && id ? playlist.playbackQueues[id] : null;
+        const fromQueue = queue && Array.isArray(queue.songs) ? queue.songs : null;
+        if (fromQueue && fromQueue.length) return fromQueue;
+        const fromPlayer = Array.isArray(player.currentPlaylist) ? player.currentPlaylist : [];
+        return fromPlayer.length ? fromPlayer : (fromQueue || []);
+      });
+      const currentIndex = computed(() => {
+        const id = String(player.currentTrackId || '');
+        if (!id) return -1;
+        return songs.value.findIndex((song) => trackKey(song) === id);
+      });
+      const playQueueSong = (song) => {
+        if (!song) return;
+        const id = trackKey(song);
+        try {
+          if (id && id === String(player.currentTrackId || '')) {
+            settle(player.togglePlay(), '播放 / 暂停');
+            return;
+          }
+          const q = queueId.value;
+          if (playlist && typeof playlist.setActiveQueue === 'function' && q) playlist.setActiveQueue(q);
+          const options = q ? { sourceQueueId: q } : {};
+          settle(player.playTrack(id, songs.value, options), '播放队列歌曲');
+        } catch (error) {
+          warn('播放队列歌曲', error);
+        }
+      };
+
+      const listEl = ref(null);
+      const listHeight = ref(220);
+      const scrollTop = ref(0);
+      let listObserver = null;
+      const measureList = () => {
+        const el = listEl.value;
+        if (el && el.clientHeight > 0) listHeight.value = el.clientHeight;
+      };
+      const onQueueScroll = (event) => { scrollTop.value = event.currentTarget.scrollTop; };
+      const visibleStart = computed(() => Math.max(0, Math.floor(scrollTop.value / ROW_H) - 2));
+      const visibleCount = computed(() => Math.max(1, Math.ceil(listHeight.value / ROW_H)) + 4);
+      const visibleRows = computed(() => {
+        const start = visibleStart.value;
+        const end = Math.min(songs.value.length, start + visibleCount.value);
+        const rows = [];
+        for (let i = start; i < end; i += 1) rows.push({ song: songs.value[i], index: i });
+        return rows;
+      });
+      const revealCurrent = (smooth) => {
+        const el = listEl.value;
+        const index = currentIndex.value;
+        if (!el || index < 0 || !el.clientHeight) return;
+        const top = index * ROW_H;
+        const bottom = top + ROW_H;
+        const viewTop = el.scrollTop;
+        const viewBottom = viewTop + el.clientHeight;
+        if (top >= viewTop && bottom <= viewBottom) return;
+        const target = Math.max(0, top - (el.clientHeight - ROW_H) / 2);
+        try {
+          if (typeof el.scrollTo === 'function') el.scrollTo({ top: target, behavior: smooth ? 'smooth' : 'auto' });
+          else el.scrollTop = target;
+        } catch (error) {
+          el.scrollTop = target;
+        }
+      };
+      onMounted(() => {
+        measureList();
+        if (typeof ResizeObserver !== 'undefined') {
+          listObserver = new ResizeObserver(measureList);
+          if (listEl.value) listObserver.observe(listEl.value);
+        }
+        window.addEventListener('resize', measureList);
+        nextTick(() => { measureList(); revealCurrent(false); });
+      });
+      onUnmounted(() => {
+        if (listObserver) { listObserver.disconnect(); listObserver = null; }
+        window.removeEventListener('resize', measureList);
+      });
+      watch(queueId, () => {
+        scrollTop.value = 0;
+        nextTick(() => {
+          if (listEl.value) listEl.value.scrollTop = 0;
+          measureList();
+          revealCurrent(false);
+        });
+      });
+      watch(currentIndex, () => nextTick(() => revealCurrent(true)));
+      watch(() => songs.value.length, () => nextTick(measureList));
+
+      return () => {
+        const total = songs.value.length;
+        return h('div', { class: 'pz-rs' + (playing.value ? ' is-playing' : '') }, [
+          h('div', { class: 'pz-rs-cover-wrap' }, [
+            h('div', { class: 'pz-rs-cover', title: title.value }, [
+              cover.value
+                ? h('img', { class: 'pz-rs-cover-img', src: cover.value, alt: title.value, draggable: false })
+                : h('div', { class: 'pz-rs-cover-empty' }, [icon('queue')]),
+            ]),
+          ]),
+          h('div', { class: 'pz-rs-meta' }, [
+            h('div', { class: 'pz-rs-title', title: title.value }, [title.value]),
+            h('div', { class: 'pz-rs-artist', title: artist.value }, [artist.value]),
+          ]),
+          h('div', { class: 'pz-rs-progress' }, [
+            h('div', {
+              class: 'pz-rs-track' + (dragging.value ? ' is-dragging' : ''),
+              ref: trackEl,
+              role: 'slider',
+              tabindex: '0',
+              'aria-label': '播放进度',
+              'aria-valuemin': '0',
+              'aria-valuemax': String(Math.round(duration.value)),
+              'aria-valuenow': String(Math.round(shownTime.value)),
+              onPointerdown: onTrackDown,
+              onPointermove: onTrackMove,
+              onPointerup: onTrackUp,
+              onPointercancel: onTrackUp,
+              onKeydown: onTrackKey,
+            }, [
+              h('div', { class: 'pz-rs-track-bg' }, []),
+              h('div', { class: 'pz-rs-track-fill', style: { width: shownPct.value + '%' } }, []),
+              h('div', { class: 'pz-rs-track-dot', style: { left: shownPct.value + '%' } }, []),
+            ]),
+            h('div', { class: 'pz-rs-times' }, [
+              h('span', { class: 'pz-rs-time' }, [ppFmt(shownTime.value)]),
+              h('span', { class: 'pz-rs-time' }, [ppFmt(duration.value)]),
+            ]),
+          ]),
+          h('div', { class: 'pz-rs-transport' }, [
+            h('button', { class: 'pz-rs-ctl', type: 'button', title: '上一首', 'aria-label': '上一首', onClick: prev }, [icon('prev')]),
+            h('button', {
+              class: 'pz-rs-ctl pz-rs-play' + (playing.value ? ' is-playing' : ''),
+              type: 'button',
+              title: playing.value ? '暂停' : '播放',
+              'aria-label': playing.value ? '暂停' : '播放',
+              onClick: togglePlay,
+            }, [icon(playing.value ? 'pauseSolid' : 'playSolid')]),
+            h('button', { class: 'pz-rs-ctl', type: 'button', title: '下一首', 'aria-label': '下一首', onClick: next }, [icon('next')]),
+          ]),
+          h('div', { class: 'pz-rs-tools' }, [
+            h('button', {
+              class: 'pz-rs-tool' + (favorite.value ? ' is-fav' : ''),
+              type: 'button',
+              title: favorite.value ? '取消喜欢' : '喜欢',
+              'aria-label': favorite.value ? '取消喜欢' : '喜欢',
+              onClick: toggleFavorite,
+            }, [icon(favorite.value ? 'heartFill' : 'heart')]),
+            h('button', {
+              class: 'pz-rs-tool' + (mode.value !== 'list' ? ' is-active' : ''),
+              type: 'button',
+              title: '播放模式：' + modeLabel.value,
+              'aria-label': '播放模式：' + modeLabel.value,
+              onClick: cycleMode,
+            }, [icon(modeIcon.value)]),
+            h('button', {
+              class: 'pz-rs-tool' + (effectOn.value ? ' is-active' : ''),
+              type: 'button',
+              title: '音效与均衡器',
+              'aria-label': '音效与均衡器',
+              onClick: openEffectPanel,
+            }, [icon('effect')]),
+            controller
+              ? h('button', {
+                  class: 'pz-rs-tool' + (controller.detached && controller.detached.value ? ' is-active' : ''),
+                  type: 'button',
+                  title: controller.detached && controller.detached.value
+                    ? '返回主窗口'
+                    : '隐藏主窗口，仅保留悬浮右侧栏',
+                  'aria-label': controller.detached && controller.detached.value
+                    ? '返回主窗口'
+                    : '隐藏主窗口，仅保留悬浮右侧栏',
+                  onClick: () => {
+                    if (typeof controller.toggleDetached === 'function') controller.toggleDetached();
+                  },
+                }, [icon('popout')])
+              : null,
+          ]),
+          h('div', { class: 'pz-rs-queue' }, [
+            h('div', { class: 'pz-rs-queue-head' }, [
+              h('span', { class: 'pz-rs-queue-title' }, ['播放列表']),
+              h('span', { class: 'pz-rs-queue-count' }, [total ? total + ' 首' : '空']),
+            ]),
+            h('div', { class: 'pz-rs-queue-list', ref: listEl, onScroll: onQueueScroll }, [
+              total
+                ? h('div', { class: 'pz-rs-queue-inner', style: { height: total * ROW_H + 'px' } },
+                  visibleRows.value.map(({ song, index }) => h('button', {
+                    key: trackKey(song) + ':' + index,
+                    class: 'pz-rs-queue-row' + (index === currentIndex.value ? ' is-current' : ''),
+                    type: 'button',
+                    style: { top: index * ROW_H + 'px' },
+                    title: songTitle(song) + ' - ' + songArtist(song),
+                    onClick: () => playQueueSong(song),
+                  }, [
+                    h('span', { class: 'pz-rs-queue-idx' }, [String(index + 1)]),
+                    h('span', { class: 'pz-rs-queue-text' }, [
+                      h('span', { class: 'pz-rs-queue-name' }, [songTitle(song)]),
+                      h('span', { class: 'pz-rs-queue-artist' }, [songArtist(song)]),
+                    ]),
+                  ])))
+                : h('div', { class: 'pz-rs-queue-empty' }, ['播放列表是空的']),
+            ]),
+          ]),
+        ]);
+      };
+    },
+  });
+}
+
+// 右侧栏：固定 230px 宽，不再跟随左侧栏收起而变窄。
+// 底栏右侧区域有一个开关按钮，随时打开 / 关闭，状态存进 localStorage。
+const RIGHT_SIDEBAR_STORAGE_KEY = 'prism-right-sidebar-open';
+const SIDEBAR_WINDOW_ID = 'sidebar';
+const SIDEBAR_TRIGGER_WINDOW_ID = 'sidebar-trigger';
+const SIDEBAR_CHANNEL_NAME = 'echo-plugin:concept-version-style:sidebar';
+const SIDEBAR_INTENT_KEY = 'sidebar-popup-intent';
+const SIDEBAR_REVEAL_KEY = 'sidebar-reveal-intent';
+const SIDEBAR_STATE_KEY = 'sidebar-state';
+const SIDEBAR_DISPLAY_KEY = 'sidebar-display-command';
+function effectRightSidebar(ctx) {
+  const ICON_OPEN =
+    '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" aria-hidden="true">' +
+    '<rect x="3" y="4" width="18" height="16" rx="2" fill="none" stroke="currentColor" stroke-width="2"/>' +
+    '<path d="M15 4v16" fill="none" stroke="currentColor" stroke-width="2"/>' +
+    '<rect x="15.6" y="5.4" width="3.9" height="13.2" rx="0.9" fill="currentColor" opacity="0.85"/>' +
+    '</svg>';
+  const ICON_CLOSED =
+    '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" aria-hidden="true">' +
+    '<rect x="3" y="4" width="18" height="16" rx="2" fill="none" stroke="currentColor" stroke-width="2"/>' +
+    '<path d="M15 4v16" fill="none" stroke="currentColor" stroke-width="2"/>' +
+    '</svg>';
+  let open = true;
+  try {
+    open = window.localStorage.getItem(RIGHT_SIDEBAR_STORAGE_KEY) !== '0';
+  } catch (error) {}
+  let app = null;
+  let appBody = null;
+  let barEl = null;
+  let toggleEl = null;
+
+  // ── 侧栏悬浮窗（主窗口隐藏，右侧栏独立显示）────────────────────────────
+  const detached = ctx.vue && typeof ctx.vue.ref === 'function'
+    ? ctx.vue.ref(false)
+    : { value: false };
+  let sidebarBridge = null;
+  let popupModeActive = false;
+  let enteringPopup = false;
+  let popupEnteredAt = 0;
+  let popupVisibilityTimer = 0;
+  let popupHideFallbackTimer = 0;
+  let popupDisplaySeq = 0;
+  let stopPopupStateWatch = null;
+
+  const clearPopupHideFallback = () => {
+    if (!popupHideFallbackTimer) return;
+    window.clearTimeout(popupHideFallbackTimer);
+    popupHideFallbackTimer = 0;
+  };
+
+  const writePopupDisplay = (action) => {
+    if (!ctx.storage || typeof ctx.storage.set !== 'function') return;
+    try {
+      const result = ctx.storage.set(SIDEBAR_DISPLAY_KEY, {
+        id: 'main-' + Date.now() + '-' + (++popupDisplaySeq),
+        action,
+        at: Date.now(),
+        source: 'main',
+      });
+      if (result && typeof result.catch === 'function') result.catch(() => {});
+    } catch (error) {}
+  };
+
+  const getScreenMetrics = () => {
+    const screenInfo = window.screen || {};
+    const width = Math.max(230, Number(screenInfo.availWidth) || Number(screenInfo.width) || 1920);
+    const height = Math.max(320, Number(screenInfo.availHeight) || Number(screenInfo.height) || 1080);
+    const left = Number.isFinite(Number(screenInfo.availLeft))
+      ? Number(screenInfo.availLeft)
+      : (Number(window.screenX) || 0);
+    const top = Number.isFinite(Number(screenInfo.availTop))
+      ? Number(screenInfo.availTop)
+      : (Number(window.screenY) || 0);
+    return {
+      left: Math.round(left),
+      top: Math.round(top),
+      width: Math.round(width),
+      height: Math.round(height),
+    };
+  };
+
+  const showSideWindow = async (windowId, bounds) => {
+    if (!window.electron || !window.electron.plugins || !window.electron.plugins.windows) {
+      throw new Error('插件窗口 API 不可用');
+    }
+    const result = await window.electron.plugins.windows.show(
+      PLUGIN_ID,
+      windowId,
+      {
+        ...bounds,
+        alwaysOnTop: true,
+        allowOutsideWorkArea: false,
+      },
+    );
+    if (result && result.ok === false) {
+      throw new Error(result.error || '打开侧栏窗口失败');
+    }
+    return result;
+  };
+
+  const alignSideWindow = async (windowId, result, metrics) => {
+    try {
+      const bounds = result && result.bounds;
+      if (!bounds) return;
+      const right = metrics.left + metrics.width;
+      const targetX = Math.round(right - Number(bounds.width));
+      if (!Number.isFinite(targetX)) return;
+      if (Math.abs(targetX - Number(bounds.x)) < 1) return;
+      await window.electron.plugins.windows.move(PLUGIN_ID, windowId, { x: targetX });
+    } catch (error) {}
+  };
+
+  const showPopupWindow = async () => {
+    clearPopupHideFallback();
+    const metrics = getScreenMetrics();
+    const triggerHeight = 64;
+    const triggerWidth = 6;
+    const triggerBounds = {
+      x: metrics.left + metrics.width - triggerWidth,
+      y: metrics.top + Math.max(0, Math.round((metrics.height - triggerHeight) / 2)),
+      width: triggerWidth,
+      height: triggerHeight,
+    };
+    const triggerResult = await showSideWindow(SIDEBAR_TRIGGER_WINDOW_ID, triggerBounds);
+    await alignSideWindow(SIDEBAR_TRIGGER_WINDOW_ID, triggerResult, metrics);
+
+    const panelBounds = {
+      x: metrics.left + metrics.width - 230,
+      y: metrics.top,
+      width: 230,
+      height: metrics.height,
+    };
+    const panelResult = await showSideWindow(SIDEBAR_WINDOW_ID, panelBounds);
+    await alignSideWindow(SIDEBAR_WINDOW_ID, panelResult, metrics);
+
+    try {
+      const result = window.electron.plugins.windows.showOnTop(PLUGIN_ID, SIDEBAR_WINDOW_ID, { focus: false });
+      if (result && typeof result.catch === 'function') result.catch(() => {});
+    } catch (error) {}
+
+    return panelResult;
+  };
+
+  const hideSideWindow = (windowId) => {
+    try {
+      if (window.electron && window.electron.plugins && window.electron.plugins.windows) {
+        const result = window.electron.plugins.windows.hide(PLUGIN_ID, windowId);
+        if (result && typeof result.catch === 'function') result.catch(() => {});
+      }
+    } catch (error) {}
+  };
+
+  // 让弹窗自己先做离场平移，再隐藏窗口；600ms 后仍未隐藏则兜底。
+  const requestPopupDismiss = () => {
+    writePopupDisplay('hide');
+    if (sidebarBridge) {
+      try {
+        sidebarBridge.postMessage({ from: 'main', type: 'dismiss' });
+      } catch (error) {}
+    }
+    clearPopupHideFallback();
+    popupHideFallbackTimer = window.setTimeout(() => {
+      popupHideFallbackTimer = 0;
+      hideSideWindow(SIDEBAR_WINDOW_ID);
+    }, 600);
+  };
+
+  const hidePopupWindow = ({ animate = false } = {}) => {
+    hideSideWindow(SIDEBAR_TRIGGER_WINDOW_ID);
+    if (animate) {
+      requestPopupDismiss();
+    } else {
+      clearPopupHideFallback();
+      hideSideWindow(SIDEBAR_WINDOW_ID);
+    }
+  };
+
+  const swallow = (result, label) => {
+    if (result && typeof result.catch === 'function') {
+      result.catch((error) => {
+        console.warn(`[concept-version-style] 右侧栏弹窗${label}失败：`, error);
+      });
+    }
+    return result;
+  };
+
+  const readPopupState = () => {
+    const player = ctx.stores && ctx.stores.player;
+    const raw = player && player.audioEffect;
+    const effectValue = typeof raw === 'string'
+      ? raw
+      : (raw && (raw.current || raw.effect || raw.name)) || 'none';
+    return {
+      playMode: String((player && player.playMode) || 'list'),
+      effectOn: Boolean(effectValue && effectValue !== 'none'),
+    };
+  };
+
+  const writePopupState = () => {
+    if (!ctx.storage || typeof ctx.storage.set !== 'function') return;
+    try {
+      const state = readPopupState();
+      const result = ctx.storage.set(SIDEBAR_STATE_KEY, {
+        ...state,
+        at: Date.now(),
+      });
+      if (result && typeof result.catch === 'function') result.catch(() => {});
+    } catch (error) {}
+  };
+
+  const postPopupState = () => {
+    if (!sidebarBridge) return;
+    try {
+      sidebarBridge.postMessage({ from: 'main', type: 'state', state: readPopupState() });
+    } catch (error) {}
+  };
+
+  const postPopupMode = () => {
+    if (!sidebarBridge) return;
+    try {
+      sidebarBridge.postMessage({ from: 'main', type: 'mode', active: true });
+    } catch (error) {}
+  };
+
+  const handlePopupBridgeMessage = (event) => {
+    const message = event && event.data;
+    if (!message || message.from !== 'sidebar-window') return;
+
+    if (message.type === 'request-state') {
+      postPopupState();
+      return;
+    }
+    if (message.type !== 'command') return;
+
+    if (message.name === 'cycle-play-mode') {
+      const player = ctx.stores && ctx.stores.player;
+      if (!player) {
+        postPopupState();
+        return;
+      }
+      try {
+        const order = ['list', 'single', 'random'];
+        const current = String(player.playMode || 'list');
+        const nextMode = order[(order.indexOf(current) + 1) % order.length];
+        Promise.resolve(player.setPlayMode(nextMode))
+          .catch((error) => {
+            console.warn('[concept-version-style] 右侧栏弹窗切换播放模式失败：', error);
+          })
+          .finally(postPopupState);
+      } catch (error) {
+        console.warn('[concept-version-style] 右侧栏弹窗切换播放模式异常：', error);
+        postPopupState();
+      }
+      return;
+    }
+
+    if (message.name === 'play-queue-track') {
+      const player = ctx.stores && ctx.stores.player;
+      const playlist = ctx.stores && ctx.stores.playlist;
+      const targetId = String(message.trackId || '');
+      if (!player || !playlist || !targetId) return;
+      try {
+        const queueId = String(player.currentSourceQueueId || playlist.activeQueueId || '');
+        const queue = playlist.playbackQueues && queueId
+          ? playlist.playbackQueues[queueId]
+          : null;
+        const songs = queue && Array.isArray(queue.songs) && queue.songs.length
+          ? queue.songs
+          : (Array.isArray(player.currentPlaylist) ? player.currentPlaylist : []);
+        const keyOf = (song) => String((song && (song.id ?? song.mixSongId ?? song.audioId ?? song.fileId)) || '');
+        const song = songs.find((item) => keyOf(item) === targetId);
+        if (!song) return;
+        if (targetId === String(player.currentTrackId || '')) {
+          swallow(player.togglePlay(), '播放 / 暂停');
+          return;
+        }
+        if (playlist.setActiveQueue && queueId) playlist.setActiveQueue(queueId);
+        swallow(player.playTrack(targetId, songs, queueId ? { sourceQueueId: queueId } : {}), '切歌');
+      } catch (error) {
+        console.warn('[concept-version-style] 右侧栏弹窗切歌异常：', error);
+      }
+      return;
+    }
+  };
+
+  const openHostEffectPanel = () => {
+    const buttons = Array.from(document.querySelectorAll('button[aria-label="音效与均衡器"]'));
+    const hostButton = buttons.find((button) => !button.closest('.prism-right-sidebar'));
+    if (hostButton) hostButton.click();
+  };
+
+  const handlePopupEffectIntent = async () => {
+    try {
+      if (!ctx.storage || typeof ctx.storage.get !== 'function') return;
+      const intent = await ctx.storage.get(SIDEBAR_INTENT_KEY);
+      if (intent && typeof intent === 'object') {
+        if (typeof ctx.storage.delete === 'function') {
+          await ctx.storage.delete(SIDEBAR_INTENT_KEY).catch(() => {});
+        }
+        const age = Date.now() - Number(intent.at || 0);
+        if (intent.type === 'open-effect' && Number.isFinite(age) && age >= 0 && age < 15000) {
+          window.setTimeout(openHostEffectPanel, 380);
+        }
+      }
+    } catch (error) {}
+  };
+
+  const exitPopupMode = () => {
+    if (!popupModeActive) return;
+    popupModeActive = false;
+    detached.value = false;
+    hidePopupWindow({ animate: true });
+    void handlePopupEffectIntent();
+  };
+
+  const onMainFocus = () => {
+    if (popupModeActive) exitPopupMode();
+  };
+
+  const checkPopupVisibility = () => {
+    if (!popupModeActive) return;
+    if (document.hasFocus() && Date.now() - popupEnteredAt > 1200) {
+      exitPopupMode();
+    }
+  };
+
+  const enterPopupMode = () => {
+    if (popupModeActive || enteringPopup) return;
+    enteringPopup = true;
+    popupModeActive = true;
+    popupEnteredAt = Date.now();
+    detached.value = true;
+
+    // 主窗口此时仍是焦点窗口，窗口切换才会真正执行“隐藏”而不是“显示”。
+    try {
+      window.electron.ipcRenderer.send('window-toggle', null);
+    } catch (error) {}
+
+    try {
+      if (ctx.storage && typeof ctx.storage.delete === 'function') {
+        const clearIntent = ctx.storage.delete(SIDEBAR_INTENT_KEY);
+        if (clearIntent && typeof clearIntent.catch === 'function') clearIntent.catch(() => {});
+        const clearReveal = ctx.storage.delete(SIDEBAR_REVEAL_KEY);
+        if (clearReveal && typeof clearReveal.catch === 'function') clearReveal.catch(() => {});
+      }
+    } catch (error) {}
+
+    Promise.resolve(showPopupWindow())
+      .then(async () => {
+        await new Promise((resolve) => window.setTimeout(resolve, 260));
+        if (!popupModeActive || document.hasFocus()) {
+          popupModeActive = false;
+          detached.value = false;
+          hidePopupWindow({ animate: true });
+          return;
+        }
+        writePopupDisplay('show');
+        postPopupMode();
+      })
+      .catch((error) => {
+        popupModeActive = false;
+        detached.value = false;
+        console.warn('[concept-version-style] 打开悬浮右侧栏失败：', error);
+        hidePopupWindow();
+        try {
+          window.electron.plugins.host.showOnTop('main');
+        } catch (error2) {}
+      })
+      .finally(() => {
+        enteringPopup = false;
+      });
+  };
+
+  const sidebarController = {
+    detached,
+    toggleDetached: () => {
+      if (popupModeActive) {
+        try {
+          window.electron.plugins.host.showOnTop('main');
+        } catch (error) {}
+        return;
+      }
+      enterPopupMode();
+    },
+  };
+
+  try {
+    if (typeof BroadcastChannel === 'function') {
+      sidebarBridge = new BroadcastChannel(SIDEBAR_CHANNEL_NAME);
+      sidebarBridge.addEventListener('message', handlePopupBridgeMessage);
+    }
+  } catch (error) {
+    console.warn('[concept-version-style] 无法建立右侧栏弹窗同步通道：', error);
+    sidebarBridge = null;
+  }
+
+  if (ctx.vue && typeof ctx.vue.watch === 'function' && ctx.stores && ctx.stores.player) {
+    try {
+      stopPopupStateWatch = ctx.vue.watch(
+        () => {
+          const player = ctx.stores && ctx.stores.player;
+          if (!player) return '';
+          const raw = player.audioEffect;
+          const effectValue = typeof raw === 'string'
+            ? raw
+            : (raw && (raw.current || raw.effect || raw.name)) || 'none';
+          return String(player.playMode || 'list') + '|' + (effectValue && effectValue !== 'none' ? '1' : '0');
+        },
+        writePopupState,
+        { immediate: true },
+      );
+    } catch (error) {
+      console.warn('[concept-version-style] 无法监听右侧栏弹窗状态：', error);
+      stopPopupStateWatch = null;
+    }
+  }
+
+  window.addEventListener('focus', onMainFocus);
+  popupVisibilityTimer = window.setInterval(checkPopupVisibility, 1000);
+
+  const paint = () => {
+    if (barEl) {
+      barEl.classList.toggle('is-closed', !open);
+      barEl.setAttribute('aria-hidden', open ? 'false' : 'true');
+    }
+    if (toggleEl) {
+      toggleEl.classList.toggle('is-active', open);
+      toggleEl.setAttribute('aria-pressed', open ? 'true' : 'false');
+      const label = open ? '隐藏右侧栏' : '显示右侧栏';
+      toggleEl.setAttribute('aria-label', label);
+      toggleEl.setAttribute('title', label);
+      const state = open ? 'open' : 'closed';
+      if (toggleEl.dataset.state !== state) {
+        toggleEl.dataset.state = state;
+        toggleEl.innerHTML = open ? ICON_OPEN : ICON_CLOSED;
+      }
+    }
+  };
+
+  const setOpen = (next) => {
+    open = Boolean(next);
+    try {
+      window.localStorage.setItem(RIGHT_SIDEBAR_STORAGE_KEY, open ? '1' : '0');
+    } catch (error) {}
+    paint();
+  };
+
+  const ensure = () => {
+    const layout = document.querySelector('.main-layout');
+    if (!layout) return;
+    let bar = layout.querySelector(':scope > .prism-right-sidebar');
+    if (!bar) {
+      bar = document.createElement('aside');
+      bar.className = 'prism-right-sidebar';
+      bar.setAttribute('aria-label', '右侧栏');
+      const panel = createElement('prism-right-sidebar-panel');
+      const tint = createElement('prism-right-sidebar-tint');
+      tint.setAttribute('aria-hidden', 'true');
+      const body = createElement('prism-right-sidebar-body');
+      panel.append(tint, body);
+      bar.append(panel);
+      layout.appendChild(bar);
+    }
+    barEl = bar;
+    const workspace = layout.querySelector(':scope > .main-workspace');
+    if (workspace && workspace.nextElementSibling !== bar) workspace.after(bar);
+
+    const body = bar.querySelector('.prism-right-sidebar-body');
+    if (body && body !== appBody) {
+      if (app) {
+        try { app.unmount(); } catch (error) {}
+        app = null;
+      }
+      appBody = body;
+      if (ctx && ctx.vue && typeof ctx.vue.createApp === 'function') {
+        try {
+          app = ctx.vue.createApp(createRightSidebar(ctx, sidebarController));
+          app.mount(body);
+        } catch (error) {
+          app = null;
+          appBody = null;
+          body.textContent = '';
+          console.warn('[concept-version-style] 右侧栏内容挂载失败：', error);
+        }
+      }
+    }
+
+    // 底栏右侧的开关，放在「更多」之后；宿主重渲染后会补回来。
+    const actions = document.querySelector('.player-actions');
+    let toggle = actions
+      ? actions.querySelector(':scope > .prism-rs-toggle-anchor > .prism-rs-toggle')
+      : null;
+    if (actions && !toggle) {
+      const anchor = document.createElement('div');
+      anchor.className = 'prism-rs-toggle-anchor';
+      toggle = document.createElement('button');
+      toggle.type = 'button';
+      toggle.className = 'prism-rs-toggle playback-action relative';
+      toggle.addEventListener('click', () => setOpen(!open));
+      anchor.appendChild(toggle);
+      actions.appendChild(anchor);
+    }
+    toggleEl = toggle;
+    paint();
+  };
+
+  const stop = createDomSync([ensure]);
+  return () => {
+    stop();
+    barEl = null;
+    toggleEl = null;
+    if (popupVisibilityTimer) {
+      window.clearInterval(popupVisibilityTimer);
+      popupVisibilityTimer = 0;
+    }
+    clearPopupHideFallback();
+    window.removeEventListener('focus', onMainFocus);
+    if (typeof stopPopupStateWatch === 'function') {
+      try { stopPopupStateWatch(); } catch (error) {}
+      stopPopupStateWatch = null;
+    }
+    if (sidebarBridge) {
+      try {
+        sidebarBridge.removeEventListener('message', handlePopupBridgeMessage);
+        sidebarBridge.close();
+      } catch (error) {}
+      sidebarBridge = null;
+    }
+    if (popupModeActive) {
+      popupModeActive = false;
+      detached.value = false;
+      try {
+        window.electron.plugins.host.showOnTop('main');
+      } catch (error) {}
+    }
+    hidePopupWindow();
+    if (app) {
+      try { app.unmount(); } catch (error) {}
+      app = null;
+    }
+    appBody = null;
+    document.querySelectorAll('.prism-right-sidebar').forEach((node) => node.remove());
+    document.querySelectorAll('.prism-rs-toggle-anchor').forEach((node) => node.remove());
+  };
 }
 
 // ── 效果：播放条跟随封面的混色底 ─────────────────────────────────────────
@@ -5946,4 +6987,3 @@ function effectSwipeLyrics() {
     list = null;
   };
 }
-
